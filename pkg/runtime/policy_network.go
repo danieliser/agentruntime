@@ -56,7 +56,7 @@ func (s PolicyNetworkSpec) Validate() error {
 	}
 	previous := ""
 	for _, host := range s.AllowedHosts {
-		if !canonicalEgressHost(host) {
+		if !CanonicalEgressHost(host) {
 			return fmt.Errorf("egress host %q is not an exact lowercase DNS host", host)
 		}
 		if previous != "" && host <= previous {
@@ -67,7 +67,10 @@ func (s PolicyNetworkSpec) Validate() error {
 	return nil
 }
 
-func canonicalEgressHost(host string) bool {
+// CanonicalEgressHost reports whether host is a lowercase exact DNS host with no
+// scheme, port, wildcard, leading dot or IP literal. Execution policy and
+// provider-permission allowlists both use this rule.
+func CanonicalEgressHost(host string) bool {
 	if host == "" || len(host) > 253 || host != strings.ToLower(host) || strings.ContainsAny(host, "*:/") || net.ParseIP(host) != nil {
 		return false
 	}
@@ -97,24 +100,34 @@ func (s PolicyNetworkSpec) ProxyContainerName() string {
 	return policyProxyPrefix + s.suffix()
 }
 
+// providerEgressGrant is the hash-covered identity of a provider-permission
+// allowlist. It records the effective proxy hosts, including provider endpoints.
+type providerEgressGrant struct {
+	Agent       string   `json:"agent"`
+	Hosts       []string `json:"egress_allowlist"`
+	Diagnostics bool     `json:"egress_diagnostics"`
+}
+
 func policyNetworkSpec(cfg SpawnConfig) (PolicyNetworkSpec, error) {
-	if cfg.Request == nil || cfg.Request.ExecutionPolicy == nil {
-		return PolicyNetworkSpec{}, fmt.Errorf("execution policy is required")
+	hosts, diagnostics, ok := policyGrantHosts(cfg.Request)
+	if !ok {
+		return PolicyNetworkSpec{}, fmt.Errorf("egress policy is required")
 	}
 	hash := cfg.ExecutionPolicyHash
 	if hash == "" {
-		raw, err := json.Marshal(cfg.Request.ExecutionPolicy)
+		var identity any = cfg.Request.ExecutionPolicy
+		if cfg.Request.ExecutionPolicy == nil {
+			identity = providerEgressGrant{Agent: cfg.Request.Agent, Hosts: hosts, Diagnostics: diagnostics}
+		}
+		raw, err := json.Marshal(identity)
 		if err != nil {
-			return PolicyNetworkSpec{}, fmt.Errorf("encode execution policy: %w", err)
+			return PolicyNetworkSpec{}, fmt.Errorf("encode egress policy: %w", err)
 		}
 		digest := sha256.Sum256(raw)
 		hash = "sha256:" + hex.EncodeToString(digest[:])
 	}
-	hosts := append([]string(nil), cfg.Request.ExecutionPolicy.EgressAllowlist...)
-	sort.Strings(hosts)
 	spec := PolicyNetworkSpec{
-		PolicyHash: hash, SessionID: cfg.SessionID, AllowedHosts: hosts,
-		Diagnostics: cfg.Request.ExecutionPolicy.EgressDiagnostics,
+		PolicyHash: hash, SessionID: cfg.SessionID, AllowedHosts: hosts, Diagnostics: diagnostics,
 	}
 	if err := spec.Validate(); err != nil {
 		return PolicyNetworkSpec{}, err
@@ -181,11 +194,44 @@ func (m *NetworkManager) writePolicyProxyConfig(spec PolicyNetworkSpec) (string,
 	return path, nil
 }
 
-func executionPolicyHosts(request *apischema.SessionRequest) []string {
-	if request == nil || request.ExecutionPolicy == nil {
-		return nil
+// policyGrantHosts returns the exact proxy allowlist and diagnostics opt-in for
+// the one egress grant a request carries. ok is false when the request needs no
+// policy network. An execution policy lists its own provider endpoints; a
+// provider-permission allowlist has the selected agent's endpoints added here.
+func policyGrantHosts(request *apischema.SessionRequest) (hosts []string, diagnostics bool, ok bool) {
+	if request == nil {
+		return nil, false, false
 	}
-	return append([]string(nil), request.ExecutionPolicy.EgressAllowlist...)
+	if request.ExecutionPolicy != nil {
+		return sortedUniqueHosts(request.ExecutionPolicy.EgressAllowlist), request.ExecutionPolicy.EgressDiagnostics, true
+	}
+	permissions := request.ProviderPermissions
+	if permissions == nil || len(permissions.EgressAllowlist) == 0 {
+		return nil, false, false
+	}
+	combined := append(append([]string(nil), apischema.ProviderEgressEndpoints[request.Agent]...), permissions.EgressAllowlist...)
+	return sortedUniqueHosts(combined), permissions.EgressDiagnostics, true
+}
+
+// PolicyNetworkRequired reports whether a session must join its hash-scoped
+// policy network. Callers cannot select the network; the grant alone decides.
+func PolicyNetworkRequired(request *apischema.SessionRequest) bool {
+	_, _, ok := policyGrantHosts(request)
+	return ok
+}
+
+func sortedUniqueHosts(hosts []string) []string {
+	seen := make(map[string]struct{}, len(hosts))
+	result := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		if _, duplicate := seen[host]; duplicate {
+			continue
+		}
+		seen[host] = struct{}{}
+		result = append(result, host)
+	}
+	sort.Strings(result)
+	return result
 }
 
 func (m *NetworkManager) EnsurePolicyProxy(ctx context.Context, spec PolicyNetworkSpec) error {

@@ -470,4 +470,11 @@ type ProviderPermissions struct {
 	ApprovalPolicy string `json:"approval_policy" yaml:"approval_policy"`
 	// Tools opts into file-only restricted local Claude; omitted preserves coding with a shell.
 	Tools string `json:"tools,omitempty" yaml:"tools,omitempty"`
+	// EgressAllowlist, when non-empty, moves restricted Docker coding onto a
+	// session-private default-deny proxy network. Entries are exact lowercase
+	// DNS hosts; AgentD adds the selected provider's API endpoints itself.
+	EgressAllowlist []string `json:"egress_allowlist,omitempty" yaml:"egress_allowlist,omitempty"`
+	// EgressDiagnostics opts into timestamp/CONNECT-host-only proxy diagnostics
+	// for the allowlist. It requires a non-empty EgressAllowlist.
+	EgressDiagnostics bool `json:"egress_diagnostics,omitempty" yaml:"egress_diagnostics,omitempty"`
 }

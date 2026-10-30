@@ -50,7 +50,7 @@ func classifyNativeExitFailure(rt runtime.Runtime, cfg runtime.SpawnConfig) func
 
 func inspectNativeEgressFailure(rt runtime.Runtime, cfg runtime.SpawnConfig) error {
 	inspector, ok := rt.(runtime.EgressFailureInspector)
-	if !ok || cfg.Request == nil || cfg.Request.ExecutionPolicy == nil || !cfg.Request.ExecutionPolicy.EgressDiagnostics {
+	if !ok || !requestEgressDiagnostics(cfg.Request) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

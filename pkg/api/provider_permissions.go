@@ -33,6 +33,22 @@ func validateProviderPermissions(request *SessionRequest, runtimeName string) er
 	if p.Tools != "" && (p.Tools != "file_only" || runtimeName != "local" || p.Mode != "restricted" || request.Agent != "claude") {
 		return reject("provider_permissions.tools=file_only is supported only for restricted local Claude")
 	}
+	if len(p.EgressAllowlist) > 0 || p.EgressDiagnostics {
+		if p.Mode == "unrestricted" {
+			return reject("unrestricted mode does not accept egress_allowlist or egress_diagnostics")
+		}
+		if runtimeName != "docker" {
+			return reject("egress_allowlist and egress_diagnostics require the Docker runtime")
+		}
+		if len(p.EgressAllowlist) == 0 {
+			return reject("egress_diagnostics requires a non-empty egress_allowlist")
+		}
+		canonical, err := canonicalProviderEgressAllowlist(p.EgressAllowlist)
+		if err != nil {
+			return reject(err.Error())
+		}
+		p.EgressAllowlist = canonical
+	}
 	if p.Mode == "unrestricted" {
 		if p.ApprovalPolicy != "never" {
 			return reject("unrestricted mode requires approval_policy=never")
@@ -94,4 +110,31 @@ func validateProviderPermissions(request *SessionRequest, runtimeName string) er
 	request.Context = "clean"
 	request.AutoDiscover = false
 	return nil
+}
+
+// canonicalProviderEgressAllowlist applies the execution-policy list rules
+// (unique, non-empty) and the runtime's exact-host rule shared with spawn.
+func canonicalProviderEgressAllowlist(hosts []string) ([]string, error) {
+	canonical, err := canonicalUnique(hosts)
+	if err != nil {
+		return nil, fmt.Errorf("egress_allowlist must contain unique non-empty exact hosts")
+	}
+	for _, host := range canonical {
+		if !runtime.CanonicalEgressHost(host) {
+			return nil, fmt.Errorf("egress host %q is not a lowercase exact DNS host", host)
+		}
+	}
+	return canonical, nil
+}
+
+// requestEgressDiagnostics reports whether a request opted into proxy
+// diagnostics on whichever egress grant it carries.
+func requestEgressDiagnostics(request *SessionRequest) bool {
+	if request == nil {
+		return false
+	}
+	if request.ExecutionPolicy != nil {
+		return request.ExecutionPolicy.EgressDiagnostics
+	}
+	return request.ProviderPermissions != nil && request.ProviderPermissions.EgressDiagnostics
 }

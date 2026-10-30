@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/danieliser/agentruntime/pkg/agent"
+	apischema "github.com/danieliser/agentruntime/pkg/api/schema"
 	"github.com/danieliser/agentruntime/pkg/durable"
 	"github.com/danieliser/agentruntime/pkg/eventstream"
 	"github.com/danieliser/agentruntime/pkg/observer"
@@ -66,7 +67,9 @@ type credentialGrantCapabilities struct {
 
 type egressPolicyCapabilities struct {
 	PolicyField            string              `json:"policy_field"`
+	PolicyFields           []string            `json:"policy_fields"`
 	DiagnosticPolicyField  string              `json:"diagnostic_policy_field"`
+	DiagnosticPolicyFields []string            `json:"diagnostic_policy_fields"`
 	DiagnosticsDefault     bool                `json:"diagnostics_default"`
 	DiagnosticRecordFields []string            `json:"diagnostic_record_fields"`
 	DefaultDeny            bool                `json:"default_deny"`
@@ -116,6 +119,8 @@ type providerPermissionCapabilities struct {
 	RestrictedRuntimes             []string                              `json:"restricted_runtimes"`
 	RestrictedLocalAgents          []string                              `json:"restricted_local_agents"`
 	RestrictedLocalFileToolsAgents []string                              `json:"restricted_local_file_tools_agents"`
+	EgressAllowlist                bool                                  `json:"egress_allowlist"`
+	EgressDiagnostics              bool                                  `json:"egress_diagnostics"`
 }
 
 type v1Capabilities struct {
@@ -231,6 +236,7 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 			RestrictedLocalQualification: qualification,
 			Modes:                        []string{"restricted_docker", "unrestricted"}, RestrictedRuntimes: restrictedRuntimes, RestrictedLocalAgents: restrictedLocalAgents,
 			RestrictedLocalFileToolsAgents: restrictedLocalFileToolsAgents,
+			EgressAllowlist:                true, EgressDiagnostics: true,
 		},
 		EventSchemaVersions: []string{eventstream.SchemaVersion}, ExecutionPolicyVersions: []string{LegacyExecutionPolicyVersion, ExecutionPolicyVersion}, NativeProviders: providers,
 		LifecycleControls: []string{"start", "list", "inspect", "replay", "attach", "prompt", "steer", "approval", "interrupt", "cancel", "terminate", "resume", "receipt", "maintain", "resume_state_export", "resume_state_import"},
@@ -255,11 +261,14 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 			Materialization: "private_session_auth_file", Persistence: "name_only",
 		}},
 		EgressPolicy: egressPolicyCapabilities{
-			PolicyField: "egress_allowlist", DiagnosticPolicyField: "egress_diagnostics",
-			DiagnosticsDefault: false, DiagnosticRecordFields: []string{"timestamp", "connect_host"},
+			PolicyField:            "egress_allowlist",
+			PolicyFields:           []string{"execution_policy.egress_allowlist", "provider_permissions.egress_allowlist"},
+			DiagnosticPolicyField:  "egress_diagnostics",
+			DiagnosticPolicyFields: []string{"execution_policy.egress_diagnostics", "provider_permissions.egress_diagnostics"},
+			DiagnosticsDefault:     false, DiagnosticRecordFields: []string{"timestamp", "connect_host"},
 			DefaultDeny: true, ExactHostsOnly: true, ProxyRequired: true,
 			DirectDNSIPEgress: false, EnvironmentProxyBypass: false,
-			ProviderEndpoints: map[string][]string{"claude": {"api.anthropic.com"}, "codex": {"auth.openai.com", "chatgpt.com"}},
+			ProviderEndpoints: apischema.ProviderEgressEndpoints,
 			ToolEndpoints:     map[string][]string{"web_search": {"api.openai.com"}},
 		},
 		ResourceLimits: resourceLimitCapabilities{

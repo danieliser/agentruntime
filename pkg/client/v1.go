@@ -109,7 +109,9 @@ type CredentialGrantCapabilities struct {
 
 type EgressPolicyCapabilities struct {
 	PolicyField            string              `json:"policy_field"`
+	PolicyFields           []string            `json:"policy_fields"`
 	DiagnosticPolicyField  string              `json:"diagnostic_policy_field"`
+	DiagnosticPolicyFields []string            `json:"diagnostic_policy_fields"`
 	DiagnosticsDefault     bool                `json:"diagnostics_default"`
 	DiagnosticRecordFields []string            `json:"diagnostic_record_fields"`
 	DefaultDeny            bool                `json:"default_deny"`
@@ -119,6 +121,15 @@ type EgressPolicyCapabilities struct {
 	EnvironmentProxyBypass bool                `json:"environment_proxy_bypass"`
 	ProviderEndpoints      map[string][]string `json:"provider_endpoints"`
 	ToolEndpoints          map[string][]string `json:"tool_endpoints"`
+}
+
+// ProviderPermissionCapabilities reports restricted-coding support. Callers
+// gate provider_permissions.egress_allowlist on EgressAllowlist.
+type ProviderPermissionCapabilities struct {
+	Modes              []string `json:"modes"`
+	RestrictedRuntimes []string `json:"restricted_runtimes"`
+	EgressAllowlist    bool     `json:"egress_allowlist"`
+	EgressDiagnostics  bool     `json:"egress_diagnostics"`
 }
 
 type ResourceLimitCapabilities struct {
@@ -160,6 +171,7 @@ type Capabilities struct {
 	StructuredOutput        StructuredOutputCapabilities   `json:"structured_output"`
 	WorkspaceProfiles       []WorkspaceProfileCapabilities `json:"workspace_profiles"`
 	CredentialGrants        []CredentialGrantCapabilities  `json:"credential_grants"`
+	ProviderPermissions     ProviderPermissionCapabilities `json:"provider_permissions"`
 	EgressPolicy            EgressPolicyCapabilities       `json:"egress_policy"`
 	ResourceLimits          ResourceLimitCapabilities      `json:"resource_limits"`
 	ContainerLifecycle      ContainerLifecycleCapabilities `json:"container_lifecycle"`

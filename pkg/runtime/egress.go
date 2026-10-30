@@ -106,7 +106,7 @@ func parsePolicyEgressDiagnosticRecords(raw string) []policyEgressDiagnosticReco
 	scanner := bufio.NewScanner(strings.NewReader(raw))
 	for scanner.Scan() {
 		fields := strings.Fields(strings.ReplaceAll(scanner.Text(), `\t`, "\t"))
-		if len(fields) != 2 || !canonicalEgressHost(fields[1]) {
+		if len(fields) != 2 || !CanonicalEgressHost(fields[1]) {
 			continue
 		}
 		timestamp, ok := parseSquidDiagnosticTimestamp(fields[0])

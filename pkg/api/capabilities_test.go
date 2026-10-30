@@ -88,9 +88,15 @@ func TestV1CapabilitiesExposeNativeReplayAndRuntimeCompatibility(t *testing.T) {
 				Materialization string `json:"materialization"`
 				Persistence     string `json:"persistence"`
 			} `json:"credential_grants"`
+			ProviderPermissions struct {
+				EgressAllowlist   bool `json:"egress_allowlist"`
+				EgressDiagnostics bool `json:"egress_diagnostics"`
+			} `json:"provider_permissions"`
 			EgressPolicy struct {
 				PolicyField            string              `json:"policy_field"`
+				PolicyFields           []string            `json:"policy_fields"`
 				DiagnosticPolicyField  string              `json:"diagnostic_policy_field"`
+				DiagnosticPolicyFields []string            `json:"diagnostic_policy_fields"`
 				DiagnosticsDefault     bool                `json:"diagnostics_default"`
 				DiagnosticRecordFields []string            `json:"diagnostic_record_fields"`
 				DefaultDeny            bool                `json:"default_deny"`
@@ -164,6 +170,14 @@ func TestV1CapabilitiesExposeNativeReplayAndRuntimeCompatibility(t *testing.T) {
 		!containsString(envelope.Data.EgressPolicy.ProviderEndpoints["codex"], "auth.openai.com") ||
 		!containsString(envelope.Data.EgressPolicy.ToolEndpoints["web_search"], "api.openai.com") {
 		t.Fatalf("egress policy capabilities = %+v", envelope.Data.EgressPolicy)
+	}
+	if !envelope.Data.ProviderPermissions.EgressAllowlist || !envelope.Data.ProviderPermissions.EgressDiagnostics ||
+		!containsString(envelope.Data.EgressPolicy.PolicyFields, "execution_policy.egress_allowlist") ||
+		!containsString(envelope.Data.EgressPolicy.PolicyFields, "provider_permissions.egress_allowlist") ||
+		!containsString(envelope.Data.EgressPolicy.DiagnosticPolicyFields, "execution_policy.egress_diagnostics") ||
+		!containsString(envelope.Data.EgressPolicy.DiagnosticPolicyFields, "provider_permissions.egress_diagnostics") ||
+		envelope.Data.EgressPolicy.PolicyField != "egress_allowlist" {
+		t.Fatalf("provider egress capabilities = %+v egress policy = %+v", envelope.Data.ProviderPermissions, envelope.Data.EgressPolicy)
 	}
 	if envelope.Data.ResourceLimits.PolicyField != "resources" || envelope.Data.ResourceLimits.Defaults != DefaultResourceLimits ||
 		envelope.Data.ResourceLimits.Minimums != MinimumResourceLimits ||

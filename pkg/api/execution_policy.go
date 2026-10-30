@@ -26,15 +26,19 @@ var (
 	MinimumResourceLimits = ResourceLimits{MemoryBytes: 64 << 20, CPUCores: 0.1, PIDs: 16, OpenFiles: 64}
 )
 
-var executionPolicyEgressHosts = map[string]map[string]struct{}{
-	"codex": {
-		"auth.openai.com": {},
-		"chatgpt.com":     {},
-	},
-	"claude": {
-		"api.anthropic.com": {},
-	},
-}
+// executionPolicyEgressHosts is the provider endpoint set execution policy may
+// name; it is derived from the table shared with provider-permission egress.
+var executionPolicyEgressHosts = func() map[string]map[string]struct{} {
+	hosts := make(map[string]map[string]struct{}, len(apischema.ProviderEgressEndpoints))
+	for agent, endpoints := range apischema.ProviderEgressEndpoints {
+		set := make(map[string]struct{}, len(endpoints))
+		for _, host := range endpoints {
+			set[host] = struct{}{}
+		}
+		hosts[agent] = set
+	}
+	return hosts
+}()
 
 var executionToolEgressHosts = map[string][]string{
 	"web_search": {"api.openai.com"},

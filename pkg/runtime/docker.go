@@ -444,8 +444,7 @@ func (r *DockerRuntime) Spawn(ctx context.Context, cfg SpawnConfig) (ProcessHand
 	if len(cfg.Cmd) == 0 {
 		return nil, &SpawnError{Reason: "cmd is empty"}
 	}
-	restricted := cfg.Request != nil && cfg.Request.ExecutionPolicy != nil
-	if restricted {
+	if PolicyNetworkRequired(cfg.Request) {
 		policyCtx, cancelPolicy := context.WithTimeout(ctx, 60*time.Second)
 		defer cancelPolicy()
 		policyNetwork, err := policyNetworkSpec(cfg)
@@ -813,9 +812,10 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 		envValues[key] = value
 	}
 	restricted := req != nil && req.ExecutionPolicy != nil
+	egressGrant := PolicyNetworkRequired(req)
 	proxyEnv := r.manager().ProxyEnv()
 	policyNetwork := PolicyNetworkSpec{}
-	if restricted {
+	if egressGrant {
 		var policyErr error
 		policyNetwork, policyErr = policyNetworkSpec(cfg)
 		if policyErr != nil {
@@ -910,7 +910,7 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 	}
 
 	network := r.manager().networkName()
-	if restricted {
+	if egressGrant {
 		network = policyNetwork.NetworkName()
 	}
 	if req != nil && req.Container != nil {
