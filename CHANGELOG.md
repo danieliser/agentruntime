@@ -4,6 +4,19 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+- Add `provider_permissions.egress_allowlist` and `egress_diagnostics` for
+  restricted Docker coding. A non-empty allowlist runs the session on a
+  hash-scoped, default-deny proxy network that permits exactly the listed hosts
+  plus the selected provider's API endpoints, which AgentD adds. Hosts follow
+  the execution-policy exact-host rules; unrestricted mode, the local runtime
+  and diagnostics without an allowlist are rejected. Absent or empty fields keep
+  the existing behavior. Capabilities advertise
+  `provider_permissions.egress_allowlist` and `egress_diagnostics`, plus additive
+  `egress_policy.policy_fields` and `diagnostic_policy_fields`; the singular
+  `policy_field` and `diagnostic_policy_field` strings are unchanged. The typed
+  client mirrors these fields. Execution-policy provider endpoints now come from
+  one shared table with no behavior change.
+
 ## [2.5.0] - 2026-10-21
 
 - Add qualified restricted local Claude on macOS in file-tools-only mode. Launch

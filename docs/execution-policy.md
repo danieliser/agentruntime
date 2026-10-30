@@ -68,3 +68,54 @@ and no required fields. Acceptance returns the provider's required empty
 content object. Data-entry and URL forms remain unsupported for acceptance;
 they may be declined or cancelled. Requests are never approved automatically,
 and a decision cannot be replayed after it has been sent.
+
+## Coding provider permissions
+
+`provider_permissions` selects provider-native coding controls. It is not the
+managed research boundary and does not replace `execution_policy`. Restricted
+Docker coding can add an egress allowlist:
+
+```json
+{
+  "provider_permissions": {
+    "mode": "restricted",
+    "approval_policy": "on-request",
+    "egress_allowlist": ["github.com", "registry.npmjs.org"],
+    "egress_diagnostics": false
+  }
+}
+```
+
+- `egress_allowlist` lists exact lowercase DNS hosts. Entries must be unique and
+  non-empty, with no scheme, port, path, wildcard, leading dot, IP literal or
+  underscore. An invalid list fails admission with `execution_policy_unsupported`.
+- A non-empty list in restricted Docker mode runs the session on a
+  session-private, default-deny policy network. The proxy permits exactly the
+  listed hosts plus the selected provider's API endpoints. AgentD adds those
+  endpoints itself (`api.anthropic.com` for Claude; `auth.openai.com` and
+  `chatgpt.com` for Codex, as advertised in `egress_policy.provider_endpoints`),
+  so callers list only additional hosts. The session cannot choose another
+  network.
+- Admission preflights every effective host through the proxy before the
+  provider starts. An unreachable host fails with `egress_preflight_failed`
+  and names the host.
+- `egress_diagnostics` (default `false`) retains only UTC timestamps and
+  attempted CONNECT host names, under the same retention and file-mode rules as
+  execution policy. It requires a non-empty `egress_allowlist`. A denied host
+  surfaces as `egress_denied`, naming the host.
+- Omitted or empty `egress_allowlist` keeps the existing restricted behavior on
+  the default Docker network.
+- Rejected: `egress_allowlist` or `egress_diagnostics` with
+  `mode: "unrestricted"`, with the local runtime, or `egress_diagnostics`
+  without a non-empty allowlist. Combining `provider_permissions` with
+  `execution_policy` remains rejected.
+- Unlike provider permissions, an execution policy does not add provider
+  endpoints. Its `egress_allowlist` must name them explicitly, and each must be a
+  managed endpoint for the agent.
+
+Gate on `GET /api/v1/capabilities` before submitting:
+`provider_permissions.egress_allowlist` and `provider_permissions.egress_diagnostics`
+advertise support. `egress_policy.policy_fields` lists
+`execution_policy.egress_allowlist` and `provider_permissions.egress_allowlist`.
+`egress_policy.diagnostic_policy_fields` lists the matching diagnostic fields.
+The original `policy_field` and `diagnostic_policy_field` strings are unchanged.
