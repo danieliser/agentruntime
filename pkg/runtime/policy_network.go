@@ -32,8 +32,9 @@ const (
 )
 
 type policyEnsure struct {
-	once sync.Once
-	err  error
+	once      sync.Once
+	err       error
+	sessionID string
 }
 
 var sha256PolicyHashPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
@@ -74,7 +75,11 @@ func CanonicalEgressHost(host string) bool {
 	if host == "" || len(host) > 253 || host != strings.ToLower(host) || strings.ContainsAny(host, "*:/") || net.ParseIP(host) != nil {
 		return false
 	}
-	for _, label := range strings.Split(host, ".") {
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
@@ -84,8 +89,32 @@ func CanonicalEgressHost(host string) bool {
 			}
 		}
 	}
+	// inet_aton shorthands (127.1, 0x7f000001, 2852039166) end in a non-letter label.
+	if top := labels[len(labels)-1]; top[0] < 'a' || top[0] > 'z' {
+		return false
+	}
+	if _, reserved := reservedEgressNames[host]; reserved {
+		return false
+	}
+	for _, suffix := range reservedEgressSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
 	return true
 }
+
+// reservedEgressNames resolve to this host, the Docker host gateway or loopback,
+// never to a public service.
+var reservedEgressNames = map[string]struct{}{
+	"localhost":            {},
+	"host.docker.internal": {},
+	"host-gateway":         {},
+}
+
+// reservedEgressSuffixes cover local, internal, metadata and reverse-lookup
+// namespaces that the public proxy must never grant.
+var reservedEgressSuffixes = []string{".localhost", ".local", ".internal", ".arpa"}
 
 func (s PolicyNetworkSpec) suffix() string {
 	hash := strings.TrimPrefix(s.PolicyHash, "sha256:")
@@ -115,16 +144,10 @@ func policyNetworkSpec(cfg SpawnConfig) (PolicyNetworkSpec, error) {
 	}
 	hash := cfg.ExecutionPolicyHash
 	if hash == "" {
-		var identity any = cfg.Request.ExecutionPolicy
-		if cfg.Request.ExecutionPolicy == nil {
-			identity = providerEgressGrant{Agent: cfg.Request.Agent, Hosts: hosts, Diagnostics: diagnostics}
+		var err error
+		if hash, err = policyGrantHash(cfg.Request, hosts, diagnostics); err != nil {
+			return PolicyNetworkSpec{}, err
 		}
-		raw, err := json.Marshal(identity)
-		if err != nil {
-			return PolicyNetworkSpec{}, fmt.Errorf("encode egress policy: %w", err)
-		}
-		digest := sha256.Sum256(raw)
-		hash = "sha256:" + hex.EncodeToString(digest[:])
 	}
 	spec := PolicyNetworkSpec{
 		PolicyHash: hash, SessionID: cfg.SessionID, AllowedHosts: hosts, Diagnostics: diagnostics,
@@ -213,6 +236,42 @@ func policyGrantHosts(request *apischema.SessionRequest) (hosts []string, diagno
 	return sortedUniqueHosts(combined), permissions.EgressDiagnostics, true
 }
 
+// policyGrantHash digests the canonical grant identity used when the caller
+// supplied no execution-policy hash.
+func policyGrantHash(request *apischema.SessionRequest, hosts []string, diagnostics bool) (string, error) {
+	var identity any = request.ExecutionPolicy
+	if request.ExecutionPolicy == nil {
+		identity = providerEgressGrant{Agent: request.Agent, Hosts: hosts, Diagnostics: diagnostics}
+	}
+	raw, err := json.Marshal(identity)
+	if err != nil {
+		return "", fmt.Errorf("encode egress policy: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(digest[:]), nil
+}
+
+// EgressGrant is the effective egress contract for one session request.
+type EgressGrant struct {
+	Hosts       []string
+	Diagnostics bool
+	Hash        string
+}
+
+// EgressGrantFor returns the effective egress contract for a request. ok is
+// false when the request carries no egress grant.
+func EgressGrantFor(request *apischema.SessionRequest) (EgressGrant, bool, error) {
+	hosts, diagnostics, ok := policyGrantHosts(request)
+	if !ok {
+		return EgressGrant{}, false, nil
+	}
+	hash, err := policyGrantHash(request, hosts, diagnostics)
+	if err != nil {
+		return EgressGrant{}, false, err
+	}
+	return EgressGrant{Hosts: hosts, Diagnostics: diagnostics, Hash: hash}, true, nil
+}
+
 // PolicyNetworkRequired reports whether a session must join its hash-scoped
 // policy network. Callers cannot select the network; the grant alone decides.
 func PolicyNetworkRequired(request *apischema.SessionRequest) bool {
@@ -239,7 +298,7 @@ func (m *NetworkManager) EnsurePolicyProxy(ctx context.Context, spec PolicyNetwo
 		return err
 	}
 	key := spec.ProxyContainerName()
-	value, _ := m.policyEnsures.LoadOrStore(key, &policyEnsure{})
+	value, _ := m.policyEnsures.LoadOrStore(key, &policyEnsure{sessionID: spec.SessionID})
 	ensure := value.(*policyEnsure)
 	ensure.once.Do(func() {
 		ensure.err = m.ensurePolicyProxyOnce(ctx, spec)
@@ -314,7 +373,19 @@ func (m *NetworkManager) ReleasePolicySession(ctx context.Context, sessionID str
 	if !safeRuntimeSessionID(sessionID) {
 		return fmt.Errorf("release policy session: unsafe session ID")
 	}
+	m.forgetPolicyEnsures(sessionID)
 	return m.cleanupPolicyNetworks(ctx, sessionID)
+}
+
+// forgetPolicyEnsures drops cached ensure results for one session. Otherwise a
+// later spawn with the same session ID would skip recreating its network and proxy.
+func (m *NetworkManager) forgetPolicyEnsures(sessionID string) {
+	m.policyEnsures.Range(func(key, value any) bool {
+		if ensure, ok := value.(*policyEnsure); ok && ensure.sessionID == sessionID {
+			m.policyEnsures.Delete(key)
+		}
+		return true
+	})
 }
 
 func (m *NetworkManager) cleanupPolicyNetworks(ctx context.Context, sessionID string) error {

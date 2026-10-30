@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -144,5 +146,115 @@ func TestDockerProviderPermissionsWithoutEgressKeepsDefaultNetwork(t *testing.T)
 	defer spec.cleanup()
 	if network := flagValue(spec.args, "--network"); strings.HasPrefix(network, policyNetworkPrefix) {
 		t.Fatalf("restricted coding without an allowlist joined a policy network: %v", spec.args)
+	}
+}
+
+// A session that is released and then spawned again with the same ID must
+// recreate its policy network and proxy. The ensure cache must not survive release.
+func TestPolicyEnsureRecreatesNetworkAfterSessionRelease(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	installFakeDocker(t, `#!/bin/sh
+LOG='`+logPath+`'
+echo "$*" >> "$LOG"
+case "$1" in
+  network)
+    if [ "$2" = "inspect" ]; then exit 1; fi
+    exit 0 ;;
+  inspect)
+    echo "Error: No such object: missing" >&2
+    exit 1 ;;
+  run)
+    echo "stub-container-id"
+    exit 0 ;;
+esac
+exit 0
+`)
+	manager := &NetworkManager{DataDir: t.TempDir()}
+	spec := PolicyNetworkSpec{
+		PolicyHash: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SessionID:  "stale-session", AllowedHosts: []string{"api.anthropic.com"},
+	}
+	ctx := context.Background()
+	if err := manager.EnsurePolicyProxy(ctx, spec); err != nil {
+		t.Fatalf("first ensure: %v", err)
+	}
+	if err := manager.ReleasePolicySession(ctx, spec.SessionID); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if err := manager.EnsurePolicyProxy(ctx, spec); err != nil {
+		t.Fatalf("ensure after release: %v", err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "network create --driver bridge --internal") && strings.Contains(line, spec.NetworkName()) {
+			created++
+		}
+	}
+	if created != 2 {
+		t.Fatalf("policy network created %d times, want 2 (once before and once after release):\n%s", created, raw)
+	}
+}
+
+// The grant alone selects the network. A caller's container network must never
+// replace it, whether the caller asks for bridge or host.
+func TestPrepareRunPolicyNetworkWinsOverContainerNetwork(t *testing.T) {
+	for _, network := range []string{"bridge", "host"} {
+		t.Run(network, func(t *testing.T) {
+			request := providerEgressRequest("claude", []string{"github.com"}, false)
+			request.Container = &apischema.ContainerConfig{Network: network}
+			rt := NewDockerRuntime(DockerConfig{Image: "ubuntu:22.04"})
+			spec, err := rt.prepareRun(SpawnConfig{
+				Cmd: []string{"echo", "ok"}, SessionID: "container-network-1234", Request: request,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer spec.cleanup()
+			var networks []string
+			for index, arg := range spec.args {
+				if arg == "--network" && index+1 < len(spec.args) {
+					networks = append(networks, spec.args[index+1])
+				}
+			}
+			if len(networks) != 1 || !strings.HasPrefix(networks[0], policyNetworkPrefix) {
+				t.Fatalf("--network values = %v, want one policy network", networks)
+			}
+		})
+	}
+}
+
+func TestCanonicalEgressHostAcceptsPublicNames(t *testing.T) {
+	for _, host := range []string{"github.com", "registry.npmjs.org", "api.anthropic.com", "xn--mnchen-3ya.de", "a-b.example.co"} {
+		if !CanonicalEgressHost(host) {
+			t.Fatalf("%q rejected", host)
+		}
+	}
+}
+
+// The production terminal path calls ReleaseContainer for every docker session.
+// It must also query policy objects by the session label, with or without an
+// execution policy, or the proxy and network leak after completion.
+func TestDockerReleaseContainerReleasesPolicyObjects(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	installFakeDocker(t, `#!/bin/sh
+LOG='`+logPath+`'
+echo "$*" >> "$LOG"
+exit 0
+`)
+	rt := NewDockerRuntime(DockerConfig{Image: "ubuntu:22.04", DataDir: t.TempDir()})
+	const sessionID = "release-session-1234"
+	if err := rt.ReleaseContainer(context.Background(), sessionID); err != nil {
+		t.Fatalf("ReleaseContainer: %v", err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "network ls -q --filter label="+policySessionLabelKey+"="+sessionID) {
+		t.Fatalf("terminal container release did not release policy objects:\n%s", raw)
 	}
 }

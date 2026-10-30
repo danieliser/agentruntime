@@ -10,6 +10,10 @@ import (
 	"github.com/danieliser/agentruntime/pkg/durable"
 )
 
+// MaxProviderEgressAllowlistHosts bounds caller-named egress hosts. Spawn
+// preflights every effective host under one 60-second budget.
+const MaxProviderEgressAllowlistHosts = 64
+
 func validateProviderPermissions(request *SessionRequest, runtimeName string) error {
 	if request.ProviderPermissions == nil {
 		return nil
@@ -42,6 +46,9 @@ func validateProviderPermissions(request *SessionRequest, runtimeName string) er
 		}
 		if len(p.EgressAllowlist) == 0 {
 			return reject("egress_diagnostics requires a non-empty egress_allowlist")
+		}
+		if len(p.EgressAllowlist) > MaxProviderEgressAllowlistHosts {
+			return reject(fmt.Sprintf("egress_allowlist accepts at most %d hosts", MaxProviderEgressAllowlistHosts))
 		}
 		canonical, err := canonicalProviderEgressAllowlist(p.EgressAllowlist)
 		if err != nil {

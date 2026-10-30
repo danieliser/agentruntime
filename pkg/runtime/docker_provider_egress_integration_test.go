@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,10 @@ import (
 // Docker coding grant with one extra allowlisted host against a real daemon.
 // The allowlisted host must be reachable through the session proxy, an
 // unlisted host must be denied, and diagnostics must attribute the denial.
-// Opt-in because it starts containers and makes public HTTPS requests.
+// Terminal cleanup uses ReleaseContainer, the same call AgentD makes after a
+// durable terminal receipt, and must leave no policy proxy or network behind
+// while retaining the diagnostics file. Opt-in because it starts containers
+// and makes public HTTPS requests.
 func TestDockerProviderPermissionsEgressAllowlistEnforcesHosts(t *testing.T) {
 	if os.Getenv("AGENTRUNTIME_DOCKER_INTEGRATION") != "1" {
 		t.Skip("set AGENTRUNTIME_DOCKER_INTEGRATION=1 to run Docker egress tests")
@@ -39,14 +43,15 @@ func TestDockerProviderPermissionsEgressAllowlistEnforcesHosts(t *testing.T) {
 		}
 	}
 
-	runtime := NewDockerRuntime(DockerConfig{Image: image, DataDir: t.TempDir(), DiagnosticDir: t.TempDir()})
+	diagnosticDir := t.TempDir()
+	runtime := NewDockerRuntime(DockerConfig{Image: image, DataDir: t.TempDir(), DiagnosticDir: diagnosticDir})
 	sessionID := uuid.NewString()
 	t.Cleanup(func() {
-		// Release only this session's policy objects; Cleanup("") would sweep
-		// every policy network on the daemon, including live sessions.
+		// Release only this session's objects; Cleanup("") would sweep every
+		// policy network on the daemon, including live sessions.
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		_ = runtime.ReleaseSession(cleanupCtx, sessionID)
+		_ = runtime.ReleaseContainer(cleanupCtx, sessionID)
 	})
 
 	const probe = `set -u
@@ -91,5 +96,29 @@ printf '%s\n' 'provider-egress-probe-ok'`
 	var egressErr *EgressError
 	if err := runtime.InspectEgressFailure(inspectCtx, spawn); !errors.As(err, &egressErr) || egressErr.Code != EgressDenied || egressErr.Host != "example.com" {
 		t.Fatalf("diagnostics did not attribute the unlisted host: %v", err)
+	}
+
+	// Production terminal cleanup: the proxy and network must be gone afterwards.
+	if err := runtime.ReleaseContainer(inspectCtx, sessionID); err != nil {
+		t.Fatalf("terminal release: %v", err)
+	}
+	filter := "label=" + policySessionLabelKey + "=" + sessionID
+	for _, check := range [][]string{{"ps", "-aq", "--filter", filter}, {"network", "ls", "-q", "--filter", filter}} {
+		remaining, err := dockerOutput(inspectCtx, check...)
+		if err != nil {
+			t.Fatalf("docker %s: %v", strings.Join(check, " "), err)
+		}
+		if strings.TrimSpace(remaining) != "" {
+			t.Fatalf("terminal release left policy objects behind for %v: %q", check, remaining)
+		}
+	}
+	diagnostics, err := os.ReadFile(filepath.Join(diagnosticDir, sessionID+".egress.ndjson"))
+	if err != nil {
+		t.Fatalf("terminal release did not retain diagnostics: %v", err)
+	}
+	for _, host := range []string{"github.com", "example.com"} {
+		if !strings.Contains(string(diagnostics), `"connect_host":"`+host+`"`) {
+			t.Fatalf("diagnostics missing CONNECT host %s: %s", host, diagnostics)
+		}
 	}
 }

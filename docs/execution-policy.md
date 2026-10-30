@@ -86,9 +86,12 @@ Docker coding can add an egress allowlist:
 }
 ```
 
-- `egress_allowlist` lists exact lowercase DNS hosts. Entries must be unique and
-  non-empty, with no scheme, port, path, wildcard, leading dot, IP literal or
-  underscore. An invalid list fails admission with `execution_policy_unsupported`.
+- `egress_allowlist` lists at most 64 exact lowercase public DNS hosts. Entries must be
+  unique and non-empty, with at least two labels and a top-level label that starts with a
+  letter. No scheme, port, path, wildcard, leading dot, IP literal, underscore, or local or
+  internal name (`localhost`, `*.localhost`, `*.local`, `*.internal`, `*.arpa`,
+  `host.docker.internal`, `host-gateway`) is accepted. An invalid list fails admission with
+  `execution_policy_unsupported`.
 - A non-empty list in restricted Docker mode runs the session on a
   session-private, default-deny policy network. The proxy permits exactly the
   listed hosts plus the selected provider's API endpoints. AgentD adds those
@@ -96,9 +99,9 @@ Docker coding can add an egress allowlist:
   `chatgpt.com` for Codex, as advertised in `egress_policy.provider_endpoints`),
   so callers list only additional hosts. The session cannot choose another
   network.
-- Admission preflights every effective host through the proxy before the
-  provider starts. An unreachable host fails with `egress_preflight_failed`
-  and names the host.
+- After admission, Spawn preflights every effective host through the proxy before the
+  provider starts, under one 60-second budget. An unreachable host fails the session with
+  `egress_preflight_failed` and names the host.
 - `egress_diagnostics` (default `false`) retains only UTC timestamps and
   attempted CONNECT host names, under the same retention and file-mode rules as
   execution policy. It requires a non-empty `egress_allowlist`. A denied host
@@ -119,3 +122,6 @@ advertise support. `egress_policy.policy_fields` lists
 `execution_policy.egress_allowlist` and `provider_permissions.egress_allowlist`.
 `egress_policy.diagnostic_policy_fields` lists the matching diagnostic fields.
 The original `policy_field` and `diagnostic_policy_field` strings are unchanged.
+Session views carry `provider_egress` for any session with an egress grant:
+`source`, `caller_hosts` (what the caller named), `effective_hosts` (including
+provider endpoints), `egress_diagnostics` and `policy_hash`.

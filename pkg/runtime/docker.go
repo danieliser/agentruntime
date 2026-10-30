@@ -223,18 +223,12 @@ func (r *DockerRuntime) Cleanup(ctx context.Context) error {
 // session state after the durable terminal receipt is committed. Durable
 // events, results, receipts, and chat history live outside these paths.
 func (r *DockerRuntime) ReleaseSession(ctx context.Context, sessionID string) error {
-	var errs []error
-	if err := r.ReleaseContainer(ctx, sessionID); err != nil {
-		errs = append(errs, err)
-	}
-	if err := r.manager().ReleasePolicySession(ctx, sessionID); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	return r.ReleaseContainer(ctx, sessionID)
 }
 
-// ReleaseContainer removes only terminal containers and per-launch
-// materialization. Named provider-state volumes are intentionally preserved.
+// ReleaseContainer removes a terminal session's containers, per-launch
+// materialization and policy-network objects. Named provider-state volumes are
+// intentionally preserved. Only terminal paths call it.
 func (r *DockerRuntime) ReleaseContainer(ctx context.Context, sessionID string) error {
 	if !safeRuntimeSessionID(sessionID) {
 		return fmt.Errorf("release container: unsafe session ID")
@@ -251,6 +245,11 @@ func (r *DockerRuntime) ReleaseContainer(ctx context.Context, sessionID string) 
 		}
 	}
 	errs = append(errs, r.removeSessionMaterialization(sessionID)...)
+	// Policy objects are per-session terminal artifacts, released whether or not
+	// the session had an execution policy. The release is label-scoped and idempotent.
+	if err := r.manager().ReleasePolicySession(ctx, sessionID); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 

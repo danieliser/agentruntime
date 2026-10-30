@@ -55,6 +55,7 @@ type v1SessionData struct {
 	ResumeStateID       string                  `json:"resume_state_id,omitempty"`
 	ContainerLease      *ContainerLease         `json:"container_lease,omitempty"`
 	NextInputKind       string                  `json:"next_input_kind,omitempty"`
+	ProviderEgress      *v1ProviderEgress       `json:"provider_egress,omitempty"`
 }
 
 type v1TerminalReceiptData struct {
@@ -456,6 +457,7 @@ func (s *Server) v1SessionView(c *gin.Context, stored durable.Session) v1Session
 		CreatedAt: stored.CreatedAt, UpdatedAt: stored.UpdatedAt,
 		EventsURL: sessionEventsURL(c, stored.ID), EventStreamURL: sessionEventStreamURL(c, stored.ID),
 		ExecutionPolicy: policy, ExecutionPolicyHash: policyHash,
+		ProviderEgress:   providerEgressView(stored.RequestManifest, policyHash),
 		StructuredOutput: structuredOutput, OutputSchemaHash: outputSchemaHash,
 		Continuable: continuable.Continuable, ContinuableReason: continuable.Reason,
 		ProviderSessionID: providerID, Resumable: resumable, ResumeSourceSession: continuation.ResumeSession,

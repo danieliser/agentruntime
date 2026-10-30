@@ -15,7 +15,12 @@ All notable changes to agentruntime are documented in this file.
   `egress_policy.policy_fields` and `diagnostic_policy_fields`; the singular
   `policy_field` and `diagnostic_policy_field` strings are unchanged. The typed
   client mirrors these fields. Execution-policy provider endpoints now come from
-  one shared table with no behavior change.
+  one shared table with no behavior change. Allowlists accept at most 64 hosts and
+  reject local, alias and internal names (`localhost`, `host.docker.internal`,
+  `host-gateway`, `*.local`, `*.internal`, `*.arpa`) and inet_aton shorthands.
+  Session views report `provider_egress` with caller and effective hosts. Terminal
+  container release also releases the session's policy proxy and network, and
+  retains diagnostics; before this, provider-grant sessions leaked both.
 
 ## [2.5.0] - 2026-10-21
 

@@ -49,6 +49,7 @@ type DurableSession struct {
 	ResumeStateID       string                `json:"resume_state_id,omitempty"`
 	ContainerLease      *api.ContainerLease   `json:"container_lease,omitempty"`
 	NextInputKind       string                `json:"next_input_kind,omitempty"`
+	ProviderEgress      *ProviderEgress       `json:"provider_egress,omitempty"`
 }
 
 // StructuredResult is the exact validated final JSON artifact and its durable
@@ -644,4 +645,14 @@ func (c *Client) pollEventRaw(ctx context.Context, writer *io.PipeWriter, sessio
 		case <-ticker.C:
 		}
 	}
+}
+
+// ProviderEgress is the effective egress contract of a session's network grant.
+// CallerHosts are the hosts the caller named; EffectiveHosts add provider endpoints.
+type ProviderEgress struct {
+	Source         string   `json:"source"`
+	CallerHosts    []string `json:"caller_hosts"`
+	EffectiveHosts []string `json:"effective_hosts"`
+	Diagnostics    bool     `json:"egress_diagnostics"`
+	PolicyHash     string   `json:"policy_hash"`
 }
