@@ -93,12 +93,35 @@ func (m *NetworkManager) inspectPolicyEgressFailure(ctx context.Context, spec Po
 	return nil
 }
 
+const (
+	policyLogPollInterval = 250 * time.Millisecond
+	policyLogSettleWindow = 3 * time.Second
+)
+
+// policyProxyLogs returns the proxy's timestamp/CONNECT-host records once two
+// consecutive reads agree, or when the settle window ends. Squid writes a record
+// when its request completes, and a tunnel record lands when the tunnel closes,
+// which can trail the agent's exit. Retention is therefore best-effort: a record
+// still in flight after the window is not retained.
 func (m *NetworkManager) policyProxyLogs(ctx context.Context, proxy string) (string, error) {
-	// Squid's stdio access-log module buffers writes. A rotate signal flushes
-	// the timestamp/host-only records before AgentD inspects or retains them.
-	_, _ = dockerOutputHost(ctx, m.dockerHost(), "exec", proxy, "squid", "-k", "rotate")
-	return dockerOutputHost(ctx, m.dockerHost(), "exec", proxy, "sh", "-c",
-		"cat /var/log/squid/agentd-egress.log.0 /var/log/squid/agentd-egress.log 2>/dev/null || true")
+	const read = "cat /var/log/squid/agentd-egress.log.0 /var/log/squid/agentd-egress.log 2>/dev/null || true"
+	deadline := time.Now().Add(policyLogSettleWindow)
+	var previous string
+	for attempt := 0; ; attempt++ {
+		current, err := dockerOutputHost(ctx, m.dockerHost(), "exec", proxy, "sh", "-c", read)
+		if err != nil {
+			return "", err
+		}
+		if (attempt > 0 && current == previous) || time.Now().After(deadline) {
+			return current, nil
+		}
+		previous = current
+		select {
+		case <-ctx.Done():
+			return current, nil
+		case <-time.After(policyLogPollInterval):
+		}
+	}
 }
 
 func parsePolicyEgressDiagnosticRecords(raw string) []policyEgressDiagnosticRecord {

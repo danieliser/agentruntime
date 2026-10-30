@@ -158,6 +158,9 @@ func policyNetworkSpec(cfg SpawnConfig) (PolicyNetworkSpec, error) {
 	return spec, nil
 }
 
+// privateDestinationACL lists address ranges a policy proxy must never tunnel to.
+const privateDestinationACL = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 ::1/128 fc00::/7 fe80::/10"
+
 // RenderPolicyProxyConfig builds a non-logging CONNECT-only Squid policy.
 // Exact host tokens deliberately omit Squid's leading-dot subdomain syntax.
 func RenderPolicyProxyConfig(hosts []string, diagnosticMode ...bool) (string, error) {
@@ -183,6 +186,11 @@ func RenderPolicyProxyConfig(hosts []string, diagnosticMode ...bool) (string, er
 	builder.WriteString("cache deny all\ncache_dir null /tmp\n")
 	builder.WriteString("acl SSL_ports port 443\nacl CONNECT method CONNECT\n")
 	builder.WriteString("http_access deny !CONNECT\nhttp_access deny CONNECT !SSL_ports\n")
+	// Private, loopback, link-local and reserved destinations are refused before
+	// any allow rule. An allowlisted public-looking name that resolves inward must
+	// not tunnel to the Docker bridge, the host gateway or the LAN.
+	builder.WriteString("acl private_dst dst " + privateDestinationACL + "\n")
+	builder.WriteString("http_access deny CONNECT private_dst\n")
 	for index, host := range canonical {
 		fmt.Fprintf(&builder, "acl allowed_host_%d dstdomain %s\n", index, host)
 		fmt.Fprintf(&builder, "http_access allow CONNECT allowed_host_%d\n", index)

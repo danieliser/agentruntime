@@ -105,13 +105,20 @@ Docker coding can add an egress allowlist:
 - `egress_diagnostics` (default `false`) retains only UTC timestamps and
   attempted CONNECT host names, under the same retention and file-mode rules as
   execution policy. It requires a non-empty `egress_allowlist`. A denied host
-  surfaces as `egress_denied`, naming the host.
+  surfaces as `egress_denied`, naming the host. Records are read after the session
+  ends once two consecutive reads of the proxy log agree, within a 3-second window.
+  Retention is best-effort: a record still in flight after that window is not kept.
 - Omitted or empty `egress_allowlist` keeps the existing restricted behavior on
   the default Docker network.
 - Rejected: `egress_allowlist` or `egress_diagnostics` with
   `mode: "unrestricted"`, with the local runtime, or `egress_diagnostics`
   without a non-empty allowlist. Combining `provider_permissions` with
   `execution_policy` remains rejected.
+- The proxy refuses private, loopback, link-local and reserved destinations
+  (`10.0.0.0/8`, `100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `169.254.0.0/16`, `127.0.0.0/8`, `224.0.0.0/4`, `::1/128`, `fc00::/7`,
+  `fe80::/10` and the rest of the list in the rendered configuration) before any
+  allow rule. An allowlisted name that resolves to one of these is still refused.
 - Unlike provider permissions, an execution policy does not add provider
   endpoints. Its `egress_allowlist` must name them explicitly, and each must be a
   managed endpoint for the agent.

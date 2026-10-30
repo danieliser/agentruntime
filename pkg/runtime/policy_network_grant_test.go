@@ -258,3 +258,44 @@ exit 0
 		t.Fatalf("terminal container release did not release policy objects:\n%s", raw)
 	}
 }
+
+// An allowlisted name that resolves to a private address must not tunnel. The
+// private-destination deny has to precede every allow rule for that to hold.
+func TestRenderPolicyProxyConfigDeniesPrivateDestinationsBeforeAllow(t *testing.T) {
+	config, err := RenderPolicyProxyConfig([]string{"github.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := strings.Index(config, "http_access deny CONNECT private_dst")
+	allow := strings.Index(config, "http_access allow CONNECT allowed_host_0")
+	if deny < 0 || allow < 0 || deny > allow {
+		t.Fatalf("private destination deny (%d) must precede allow (%d):\n%s", deny, allow, config)
+	}
+	for _, network := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8", "fc00::/7"} {
+		if !strings.Contains(config, "acl private_dst dst ") || !strings.Contains(config, network) {
+			t.Fatalf("private destination ACL lacks %s:\n%s", network, config)
+		}
+	}
+}
+
+// Squid writes a tunnel record when the tunnel closes, which can trail the agent's
+// exit. Log reads must settle across two reads before the records are returned.
+func TestPolicyProxyLogsSettlesBeforeReturningRecords(t *testing.T) {
+	counter := filepath.Join(t.TempDir(), "reads")
+	installFakeDocker(t, `#!/bin/sh
+COUNT='`+counter+`'
+n=$(cat "$COUNT" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$COUNT"
+printf '%b\n' '1787221724.812\tchatgpt.com'
+if [ "$n" -gt 1 ]; then printf '%b\n' '1787221725.001\tauth.openai.com'; fi
+`)
+	manager := &NetworkManager{}
+	logs, err := manager.policyProxyLogs(context.Background(), "proxy-settle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs, "chatgpt.com") || !strings.Contains(logs, "auth.openai.com") {
+		t.Fatalf("log read returned before records settled: %q", logs)
+	}
+}

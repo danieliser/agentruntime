@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
+	"github.com/danieliser/agentruntime/pkg/agent"
 	apischema "github.com/danieliser/agentruntime/pkg/api/schema"
 	"github.com/danieliser/agentruntime/pkg/durable"
+	"github.com/danieliser/agentruntime/pkg/durable/memory"
 	"github.com/danieliser/agentruntime/pkg/runtime"
 )
 
@@ -278,5 +284,51 @@ func TestProviderEgressAllowlistCapsHostCount(t *testing.T) {
 	err := validateProviderPermissions(&request, "docker")
 	if err == nil || !strings.Contains(egressRejectionMessage(t, err), "at most 64 hosts") {
 		t.Fatalf("%d hosts accepted or wrong rejection: %v", MaxProviderEgressAllowlistHosts+1, err)
+	}
+}
+
+// The serialized session view must carry provider_egress for a restricted Docker
+// grant, and omit it for a session without any egress grant.
+func TestV1SessionViewWiresProviderEgress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ginContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ginContext.Request = httptest.NewRequest(http.MethodGet, "/api/v1/sessions/egress-view", nil)
+
+	request := restrictedEgressRequest("claude", []string{"github.com"}, true)
+	request.Runtime = "docker"
+	manifest, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := durable.Session{ID: "egress-view", Runtime: "docker", Agent: "claude", State: durable.StateRunning, RequestManifest: manifest}
+	server := &Server{agents: agent.DefaultRegistry(), runtimes: map[string]runtime.Runtime{"docker": &containerReleaseRuntime{}}, durableStore: memory.New()}
+	view := server.v1SessionView(ginContext, stored)
+	if view.ProviderEgress == nil {
+		t.Fatal("restricted Docker grant reported no provider_egress in the session view")
+	}
+	if view.ProviderEgress.Source != "provider_permissions" || !reflect.DeepEqual(view.ProviderEgress.CallerHosts, []string{"github.com"}) ||
+		!reflect.DeepEqual(view.ProviderEgress.EffectiveHosts, []string{"api.anthropic.com", "github.com"}) ||
+		!view.ProviderEgress.Diagnostics || view.ProviderEgress.PolicyHash == "" {
+		t.Fatalf("provider_egress = %+v", view.ProviderEgress)
+	}
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"provider_egress":{`) {
+		t.Fatalf("serialized session view lacks provider_egress: %s", encoded)
+	}
+
+	plain := durable.Session{ID: "plain-view", Runtime: "docker", Agent: "claude", State: durable.StateRunning}
+	plain.RequestManifest, err = json.Marshal(SessionRequest{Agent: "claude", Runtime: "docker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(server.v1SessionView(ginContext, plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "provider_egress") {
+		t.Fatalf("session without an egress grant serialized provider_egress: %s", encoded)
 	}
 }

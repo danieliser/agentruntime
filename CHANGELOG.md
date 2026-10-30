@@ -2,7 +2,7 @@
 
 All notable changes to agentruntime are documented in this file.
 
-## [Unreleased]
+## [2.6.0] - 2026-10-30
 
 - Add `provider_permissions.egress_allowlist` and `egress_diagnostics` for
   restricted Docker coding. A non-empty allowlist runs the session on a
