@@ -146,6 +146,9 @@ func TestV1HTTPCreateUsesCanonicalNativeResolver(t *testing.T) {
 	if err != nil || !strings.Contains(string(stored.RequestManifest), `"model":"claude-opus-5"`) || !strings.Contains(string(stored.RequestManifest), `"allowed_tools":["WebSearch"]`) {
 		t.Fatalf("durable resolved request manifest = %s err=%v", stored.RequestManifest, err)
 	}
+	// Command resolution precedes asynchronous activation. Join the fixture's
+	// terminal receipt before cleanup removes its provider directory/store.
+	waitForDurableTerminal(t, store, envelope.Data.SessionID)
 }
 
 type resolverCaptureAgent struct {

@@ -1194,9 +1194,18 @@ func TestV1NativeSessionTimeoutCommitsDurableTerminalProof(t *testing.T) {
 	for _, event := range page.Events {
 		types = append(types, event.Type)
 	}
-	wantSuffix := []string{"control.timeout.requested", "control.timeout.dispatched", "session.timed_out"}
-	if len(types) < len(wantSuffix) || !slices.Equal(types[len(types)-len(wantSuffix):], wantSuffix) {
-		t.Fatalf("timeout event suffix = %v, want %v", types, wantSuffix)
+	// Retained provider records may drain between timeout intent, dispatch and
+	// receipt. Preserve that evidence; only the timeout proof's causal order
+	// and the final terminal event are required, not adjacency in the ledger.
+	wantProof := []string{"control.timeout.requested", "control.timeout.dispatched", "session.timed_out"}
+	var proof []string
+	for _, eventType := range types {
+		if slices.Contains(wantProof, eventType) {
+			proof = append(proof, eventType)
+		}
+	}
+	if !slices.Equal(proof, wantProof) || len(types) == 0 || types[len(types)-1] != "session.timed_out" {
+		t.Fatalf("timeout event proof = %v (ledger %v), want %v and terminal last", proof, types, wantProof)
 	}
 }
 

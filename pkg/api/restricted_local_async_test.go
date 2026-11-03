@@ -90,7 +90,10 @@ func TestRestrictedLocalPendingQualificationDoesNotBlockServerOrAdmission(t *tes
 		// Unsupported platforms never launch a local qualification worker.
 		return
 	}
-	deadline := time.Now().Add(time.Second)
+	// Worker process startup is separate from the HTTP nonblocking guarantee
+	// (still enforced by the 500ms client deadline). Allow loaded/race hosts
+	// time to start the synthetic probe before asserting its pending state.
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
