@@ -2,6 +2,18 @@
 
 All notable changes to agentruntime are documented in this file.
 
+## [Unreleased]
+
+- Bound session activity reads to the session snapshot and cache incremental
+  activity metadata per session, avoiding full provider-output replay on each GET.
+  Queued polls and native input writes honor cancellation, including a provider
+  that stops reading stdin; uncertain writes retire the input transport.
+- Add exact `provider_permissions.allowed_tools` and `denied_tools` for restricted
+  Docker Claude. Empty allowlists disable all built-in tools; deny wins. Tool
+  inventory is separate from preapproval rules. Unsupported providers/profiles
+  reject these grants with `execution_policy_unsupported`. Capabilities advertise
+  `tool_policy_agents`; Codex arbitrary tool lists remain unsupported.
+
 ## [2.6.0] - 2026-10-30
 
 - Add `provider_permissions.egress_allowlist` and `egress_diagnostics` for

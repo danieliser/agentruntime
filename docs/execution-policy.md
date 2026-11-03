@@ -132,3 +132,44 @@ The original `policy_field` and `diagnostic_policy_field` strings are unchanged.
 Session views carry `provider_egress` for any session with an egress grant:
 `source`, `caller_hosts` (what the caller named), `effective_hosts` (including
 provider endpoints), `egress_diagnostics` and `policy_hash`.
+
+
+### Exact coding tool inventory
+
+Restricted Docker Claude accepts `provider_permissions.allowed_tools` and
+`denied_tools`, containing exact built-in names (for example `Read`, `Write`,
+`Bash`). Omitted `allowed_tools` preserves the default inventory; `[]` disables
+all built-in tools. Deny takes precedence over allow. Each list is limited to
+128 unique names of at most 128 characters. Permission expressions, wildcards,
+commas, empty names and `default` are rejected. These inventory controls do not
+preapprove tool calls: `approval_policy` continues to govern approvals.
+
+```json
+{
+  "agent": "claude",
+  "runtime": "docker",
+  "work_dir": "/absolute/project",
+  "provider_permissions": {
+    "mode": "restricted",
+    "approval_policy": "on-request",
+    "allowed_tools": ["Read", "Glob", "Grep", "Write"],
+    "denied_tools": ["Write"]
+  }
+}
+```
+
+The provider launches with an exact `--tools` inventory and `--disallowedTools`,
+strict empty MCP configuration, disabled slash commands and safe mode. Combining
+this grant with caller MCP configuration or `claude.allowed_tools` preapproval
+rules is rejected. Capability `provider_permissions.tool_policy_agents` currently
+contains `claude`. Codex, local and unrestricted requests with these controls fail
+with `execution_policy_unsupported`; arbitrary Codex tool lists are not qualified.
+An empty deny list alone has no effect. Tool names are provider inventory controls,
+not an OS filesystem boundary: allowing Bash still permits shell file operations.
+Docker host mounts remain the host write boundary.
+
+Approvals use `/api/v1/sessions/{id}/approvals`: an exact pending request ID,
+session scope, decision and idempotency key are required. Prior approval records
+never recreate consent after transport recovery. A cancelled queued write sends
+nothing. Cancellation during a blocked write closes stdin, marks the transport
+closed, and returns the context error; the possibly partial input is not retried.
