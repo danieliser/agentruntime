@@ -3,6 +3,7 @@ package eventstream
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +30,7 @@ type ActivityTracker struct {
 }
 
 type activityEntry struct {
-	gate  chan struct{}
+	mu    sync.Mutex
 	state activityState
 }
 
@@ -56,31 +57,40 @@ func (tracker *ActivityTracker) SessionActivity(ctx context.Context, store durab
 				break
 			}
 		}
-		entry = &activityEntry{gate: make(chan struct{}, 1)}
+		entry = &activityEntry{}
 		tracker.entries[session.ID] = entry
 	}
 	tracker.mu.Unlock()
-	select {
-	case entry.gate <- struct{}{}:
-	case <-ctx.Done():
-		return Activity{}, ctx.Err()
-	}
-	defer func() { <-entry.gate }()
+
 	if err := ctx.Err(); err != nil {
 		return Activity{}, err
 	}
-	state := entry.state
+	// Copy derived state under a short lock. Replay never owns a cache lock,
+	// so an already-cached snapshot remains readable while another GET does IO.
+	entry.mu.Lock()
+	previous := entry.state
+	state := previous
+	state.active = maps.Clone(previous.active)
+	state.aliases = maps.Clone(previous.aliases)
+	entry.mu.Unlock()
 	if state.active == nil || state.generation != session.ActiveGeneration || state.cursor > session.LastSequence {
 		state = newActivityState(session)
 	}
 	if err := state.advance(ctx, store, session); err != nil {
-		// A failed partial replay must never become a successful cached result.
-		entry.state = activityState{}
+		// Do not erase a newer successful replay when an older concurrent read fails.
+		entry.mu.Lock()
+		if entry.state.generation == previous.generation && entry.state.cursor == previous.cursor {
+			entry.state = activityState{}
+		}
+		entry.mu.Unlock()
 		return Activity{}, err
 	}
-	if entry.state.cursor <= state.cursor {
+	entry.mu.Lock()
+	if entry.state.active == nil || state.generation > entry.state.generation ||
+		(state.generation == entry.state.generation && state.cursor >= entry.state.cursor) {
 		entry.state = state
 	}
+	entry.mu.Unlock()
 	return state.view(session, now), nil
 }
 
