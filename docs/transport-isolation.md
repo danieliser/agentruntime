@@ -24,10 +24,11 @@ streaming tail. The returned activity could even describe events newer than the
 session row returned in that response.
 
 The server now retains derived metadata and a sequence cursor for up to 256 session
-views. Each entry has its own cancellation-aware gate; storage IO never holds the
-cache-wide lock. Repeated polls consume only new events through the requested
+views. Derived state is copied under short mutexes; replay performs storage IO without
+holding a cache lock. Concurrent readers publish only newer generation/cursor
+states, so a cached snapshot remains available during another poll's replay. Repeated polls consume only new events through the requested
 snapshot sequence. Generation changes and eviction reconstruct from immutable
-history; failed reads invalidate the entry. No provider output is cached. An older
+history; failed reads invalidate their original entry state without erasing newer results. No provider output is cached. An older
 in-flight snapshot cannot replace a newer cached cursor. Cold reconstruction still
 costs a full replay; no database schema or durability settings changed.
 
@@ -68,3 +69,12 @@ check build identity, poll 11 streaming fixture sessions under the real client
 deadline, and verify provider approvals/denials against scratch workspaces. Never
 copy over the running macOS binary: use the established atomic-install/rollback
 procedure. Local tests do not prove serving-runtime or paid-provider behavior.
+
+## Independent review: partial input delivery
+
+A short stdin write (even one returning no error) is failed delivery. Any write
+error retires and closes input; a writer queued before retirement rechecks state
+after acquiring its gate. No fragment or replacement is retried, and incomplete
+steer input cannot authorize a superseded turn boundary. Closing input occurs
+outside the transport state lock. A returned cancellation is delivery uncertainty,
+not proof that the provider consumed zero bytes.

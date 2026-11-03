@@ -4,6 +4,9 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+- Keep cached snapshots readable during concurrent storage IO; publish replayed activity only after releasing storage operations.
+- Reject short native stdin writes, retire input after any uncertain write, and prevent queued inputs from reusing a retired transport. Partial replacement input never authorizes a superseded turn boundary.
+
 - Bound session activity reads to the session snapshot and cache incremental
   activity metadata per session, avoiding full provider-output replay on each GET.
   Queued polls and native input writes honor cancellation, including a provider
