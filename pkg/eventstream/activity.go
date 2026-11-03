@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/durable"
@@ -19,69 +20,158 @@ type Activity struct {
 	TurnStartedAt   *time.Time `json:"turn_started_at"`
 }
 
+// ActivityTracker retains only derived metadata and cursors, never provider output.
+// Its zero value is ready to use. Eviction and daemon restart reconstruct from
+// immutable events; unrelated sessions never share a lock during storage IO.
+type ActivityTracker struct {
+	mu      sync.Mutex
+	entries map[string]*activityEntry
+}
+
+type activityEntry struct {
+	gate  chan struct{}
+	state activityState
+}
+
+type activityState struct {
+	generation int64
+	cursor     int64
+	activity   Activity
+	active     map[string]bool
+	aliases    map[string]string
+	baseline   time.Time
+}
+
+func (tracker *ActivityTracker) SessionActivity(ctx context.Context, store durable.Store, session durable.Session, now time.Time) (Activity, error) {
+	tracker.mu.Lock()
+	if tracker.entries == nil {
+		tracker.entries = make(map[string]*activityEntry)
+	}
+	entry := tracker.entries[session.ID]
+	if entry == nil {
+		// Bound memory even when callers inspect many historical sessions.
+		if len(tracker.entries) >= 256 {
+			for id := range tracker.entries {
+				delete(tracker.entries, id)
+				break
+			}
+		}
+		entry = &activityEntry{gate: make(chan struct{}, 1)}
+		tracker.entries[session.ID] = entry
+	}
+	tracker.mu.Unlock()
+	select {
+	case entry.gate <- struct{}{}:
+	case <-ctx.Done():
+		return Activity{}, ctx.Err()
+	}
+	defer func() { <-entry.gate }()
+	if err := ctx.Err(); err != nil {
+		return Activity{}, err
+	}
+	state := entry.state
+	if state.active == nil || state.generation != session.ActiveGeneration || state.cursor > session.LastSequence {
+		state = newActivityState(session)
+	}
+	if err := state.advance(ctx, store, session); err != nil {
+		// A failed partial replay must never become a successful cached result.
+		entry.state = activityState{}
+		return Activity{}, err
+	}
+	if entry.state.cursor <= state.cursor {
+		entry.state = state
+	}
+	return state.view(session, now), nil
+}
+
 func SessionActivity(ctx context.Context, store durable.Store, session durable.Session, now time.Time) (Activity, error) {
-	activity := Activity{RunningTurn: session.ActiveGeneration > 0 && !session.State.Terminal()}
-	if activity.RunningTurn {
+	state := newActivityState(session)
+	if err := state.advance(ctx, store, session); err != nil {
+		return Activity{}, err
+	}
+	return state.view(session, now), nil
+}
+
+func newActivityState(session durable.Session) activityState {
+	state := activityState{generation: session.ActiveGeneration, active: map[string]bool{}, aliases: map[string]string{}, baseline: session.CreatedAt}
+	state.activity.RunningTurn = session.ActiveGeneration > 0
+	return state
+}
+
+func (state *activityState) advance(ctx context.Context, store durable.Store, session durable.Session) error {
+	// Never chase a moving provider tail: the session row is our snapshot boundary.
+	for state.cursor < session.LastSequence {
+		page, err := store.ListEvents(ctx, durable.EventQuery{SessionID: session.ID, AfterSequence: state.cursor, Limit: int(min(1000, session.LastSequence-state.cursor))})
+		if err != nil {
+			return err
+		}
+		if len(page.Events) == 0 {
+			return durable.NewError(durable.CodeEventGap, "session_activity", "snapshot tail contains missing events", nil)
+		}
+		for _, ev := range page.Events {
+			if ev.Sequence > session.LastSequence {
+				break
+			}
+			if ev.Sequence != state.cursor+1 {
+				return durable.NewError(durable.CodeEventGap, "session_activity", "activity events are not contiguous", nil)
+			}
+			state.cursor = ev.Sequence
+			state.apply(ev)
+		}
+	}
+	return nil
+}
+
+func (state *activityState) apply(ev durable.Event) {
+	if ev.Stream == durable.StreamProviderStdout {
+		at := ev.Timestamp
+		state.activity.LastEventAt = &at
+		state.baseline = at
+	}
+	switch ev.Type {
+	case "lifecycle.turn.started", "control.prompt.dispatched", "control.steer.dispatched":
+		state.activity.RunningTurn = true
+		at := ev.Timestamp
+		state.activity.TurnStartedAt = &at
+	case "turn.completed", "turn.failed":
+		state.activity.RunningTurn = false
+	}
+	if ev.Generation == state.generation && strings.HasPrefix(ev.Type, "subagent.") {
+		var p struct {
+			ID     string `json:"subagent_thread_id"`
+			ToolID string `json:"task_tool_use_id"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		if p.ID != "" {
+			if p.ToolID != "" {
+				state.aliases[p.ToolID] = p.ID
+				delete(state.active, p.ToolID)
+			}
+			if canonical := state.aliases[p.ID]; canonical != "" {
+				p.ID = canonical
+			}
+			switch ev.Type {
+			case "subagent.completed", "subagent.failed", "subagent.turn.completed", "subagent.turn.failed":
+				delete(state.active, p.ID)
+				delete(state.active, p.ToolID)
+			case "subagent.started", "subagent.lifecycle.turn.started":
+				state.active[p.ID] = true
+			}
+		}
+	}
+}
+
+func (state activityState) view(session durable.Session, now time.Time) Activity {
+	activity := state.activity
+	activity.IdleSeconds = max(0, now.Sub(state.baseline).Seconds())
+	activity.ActiveSubagents = len(state.active)
+	if activity.TurnStartedAt == nil && session.ActiveGeneration > 0 && !session.State.Terminal() {
 		at := session.CreatedAt
 		activity.TurnStartedAt = &at
 	}
-	active := map[string]bool{}
-	aliases := map[string]string{}
-	baseline := session.CreatedAt
-	var cursor int64
-	for {
-		page, err := store.ListEvents(ctx, durable.EventQuery{SessionID: session.ID, AfterSequence: cursor, Limit: 1000})
-		if err != nil {
-			return activity, err
-		}
-		for _, ev := range page.Events {
-			cursor = ev.Sequence
-			if ev.Stream == durable.StreamProviderStdout {
-				at := ev.Timestamp
-				activity.LastEventAt = &at
-				baseline = at
-			}
-			switch ev.Type {
-			case "lifecycle.turn.started", "control.prompt.dispatched", "control.steer.dispatched":
-				activity.RunningTurn = true
-				at := ev.Timestamp
-				activity.TurnStartedAt = &at
-			case "turn.completed", "turn.failed":
-				activity.RunningTurn = false
-			}
-			if ev.Generation == session.ActiveGeneration && strings.HasPrefix(ev.Type, "subagent.") {
-				var p struct {
-					ID     string `json:"subagent_thread_id"`
-					ToolID string `json:"task_tool_use_id"`
-				}
-				_ = json.Unmarshal(ev.Payload, &p)
-				if p.ID != "" {
-					if p.ToolID != "" {
-						aliases[p.ToolID] = p.ID
-						delete(active, p.ToolID)
-					}
-					if canonical := aliases[p.ID]; canonical != "" {
-						p.ID = canonical
-					}
-					switch ev.Type {
-					case "subagent.completed", "subagent.failed", "subagent.turn.completed", "subagent.turn.failed":
-						delete(active, p.ID)
-						delete(active, p.ToolID)
-					case "subagent.started", "subagent.lifecycle.turn.started":
-						active[p.ID] = true
-					}
-				}
-			}
-		}
-		if !page.HasMore || len(page.Events) == 0 {
-			break
-		}
-	}
-	activity.IdleSeconds = max(0, now.Sub(baseline).Seconds())
 	if session.State.Terminal() {
 		activity.RunningTurn = false
-		clear(active)
+		activity.ActiveSubagents = 0
 	}
-	activity.ActiveSubagents = len(active)
-	return activity, nil
+	return activity
 }

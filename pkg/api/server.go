@@ -41,6 +41,7 @@ type Server struct {
 	logDir                 string // directory for persistent session NDJSON logs
 	durableStore           durable.Store
 	eventBroker            *eventstream.Broker
+	activityTracker        eventstream.ActivityTracker
 	observers              ObserverService
 	srv                    *http.Server
 	sessionLocks           sessionLocks

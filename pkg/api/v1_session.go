@@ -403,7 +403,7 @@ func scrubManifestSecrets(value any, path string, grants *[]string) {
 
 func (s *Server) writeV1Session(c *gin.Context, status int, stored durable.Session) {
 	view := s.v1SessionView(c, stored)
-	activity, err := eventstream.SessionActivity(c.Request.Context(), s.durableStore, stored, time.Now().UTC())
+	activity, err := s.activityTracker.SessionActivity(c.Request.Context(), s.durableStore, stored, time.Now().UTC())
 	if err != nil {
 		writeDurableError(c, err)
 		return
