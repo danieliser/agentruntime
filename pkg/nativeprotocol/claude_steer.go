@@ -3,6 +3,7 @@ package nativeprotocol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
 
 // ClaudeSteerBoundary recognizes native completion races and explicit streaming
@@ -84,11 +85,43 @@ func (transport *StreamTransport) supersededBySteer(raw []byte, eventType string
 	return superseded
 }
 func (transport *StreamTransport) writeSteerMessages(ctx context.Context, op string, messages [][]byte, kind InputKind) (err error) {
-	transport.writeMu.Lock()
-	defer transport.writeMu.Unlock()
+	select {
+	case transport.writeGate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-transport.writeGate }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A native pipe can block inside Write even after its context expires.
+	// Closing stdin aborts that write; delivery is then unknown and this
+	// transport must not accept another input. Join the callback before return.
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		transport.mu.Lock()
+		transport.closed = true
+		transport.mu.Unlock()
+		if transport.process.Stdin != nil {
+			if closeErr := transport.process.Stdin.Close(); closeErr != nil {
+				transport.mu.Lock()
+				transport.readErr = errors.Join(transport.readErr, closeErr)
+				transport.mu.Unlock()
+			}
+		}
+	})
+	defer func() {
+		if !stop() {
+			<-stopped
+		}
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
 	if transport.adapter.Provider() == ProviderClaude && (kind == InputPrompt || kind == InputSteer) {
 		finish := transport.beginSteerWrite(kind)
-		defer func() { finish(err == nil) }()
+		defer func() { finish(err == nil && ctx.Err() == nil) }()
 	}
 	return transport.writeMessagesLocked(ctx, op, messages)
 }

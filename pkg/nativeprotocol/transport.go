@@ -40,7 +40,7 @@ type StreamTransport struct {
 
 	approvalStop    chan struct{}
 	approvalWorkers sync.WaitGroup
-	writeMu         sync.Mutex
+	writeGate       chan struct{}
 	closeOnce       sync.Once
 	readers         sync.WaitGroup
 	records         chan Record
@@ -60,6 +60,7 @@ func NewStreamTransport(adapter Adapter, process ProcessIO, recovery RecoveryMet
 	return &StreamTransport{
 		adapter: adapter, process: process, recovery: recovery, nextRPCID: 1,
 		pending:      make(map[string]chan codexRPCResponse),
+		writeGate:    make(chan struct{}, 1),
 		records:      make(chan Record, transportBufferSize),
 		stderr:       make(chan Record, transportBufferSize),
 		wait:         make(chan Exit, 1),
