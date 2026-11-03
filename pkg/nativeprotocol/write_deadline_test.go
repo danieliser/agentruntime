@@ -3,6 +3,7 @@ package nativeprotocol
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"testing"
@@ -76,5 +77,68 @@ func TestCancelledSuccessfulWriteDoesNotAuthorizeSteerBoundary(t *testing.T) {
 	}
 	if tr.pendingSteerBoundaries != 0 {
 		t.Fatal("cancelled write authorized a superseded boundary")
+	}
+}
+
+type reviewPartialWriter struct {
+	calls int
+	err   error
+	short bool
+}
+
+func (w *reviewPartialWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == 1 {
+		if w.short {
+			return 1, nil
+		}
+		return 1, w.err
+	}
+	return len(p), nil
+}
+func (w *reviewPartialWriter) Close() error { return nil }
+func TestReviewPartialInputRetiresTransport(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		t.Run(fmt.Sprint(short), func(t *testing.T) {
+			writer := &reviewPartialWriter{err: io.ErrUnexpectedEOF, short: short}
+			adapter, _ := NewAdapter(ProviderClaude)
+			tr := NewStreamTransport(adapter, ProcessIO{Stdin: writer}, RecoveryMetadata{})
+			tr.claudeTurnActive = true
+			if err := tr.writeSteerMessages(context.Background(), "partial", [][]byte{[]byte("replacement")}, InputSteer); err == nil {
+				t.Error("partial write accepted")
+			}
+			if tr.pendingSteerBoundaries != 0 {
+				t.Error("partial write authorized a steer")
+			}
+			if err := tr.writeSteerMessages(context.Background(), "retry", [][]byte{[]byte("replacement")}, InputSteer); err == nil {
+				t.Error("uncertain input retried")
+			}
+			if writer.calls != 1 {
+				t.Fatalf("wrote %d times after uncertain input", writer.calls)
+			}
+		})
+	}
+}
+
+func TestReviewQueuedWriterCannotFollowCancelledInput(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	probe := &enteredWriter{WriteCloser: writer, entered: make(chan struct{})}
+	adapter, _ := NewAdapter(ProviderClaude)
+	tr := NewStreamTransport(adapter, ProcessIO{Stdin: probe}, RecoveryMetadata{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { first <- tr.writeMessages(ctx, "first", [][]byte{[]byte("partial")}) }()
+	<-probe.entered
+	second := make(chan error, 1)
+	go func() { second <- tr.writeMessages(context.Background(), "second", [][]byte{[]byte("retry")}) }()
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := <-second; err == nil {
+		t.Fatal("queued retry accepted")
 	}
 }

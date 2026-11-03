@@ -295,8 +295,14 @@ func (transport *StreamTransport) writeMessagesLocked(ctx context.Context, op st
 		if transport.process.Stdin == nil {
 			return newError(CodeInvalidState, op, "native stdin is closed", nil)
 		}
-		if _, err := transport.process.Stdin.Write(append(append([]byte(nil), message...), '\n')); err != nil {
-			return newError(CodeTransport, op, "write native input", err)
+		frame := append(append([]byte(nil), message...), '\n')
+		n, err := transport.process.Stdin.Write(frame)
+		if err == nil && n != len(frame) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			transport.retireInput()
+			return newError(CodeTransport, op, "write native input; delivery is uncertain", err)
 		}
 	}
 	return nil

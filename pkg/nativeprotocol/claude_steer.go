@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 )
 
 // ClaudeSteerBoundary recognizes native completion races and explicit streaming
@@ -94,34 +95,54 @@ func (transport *StreamTransport) writeSteerMessages(ctx context.Context, op str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	transport.mu.RLock()
+	closed := transport.closed
+	transport.mu.RUnlock()
+	if closed {
+		return newError(CodeInvalidState, op, "native input delivery is closed or uncertain", nil)
+	}
 	// A native pipe can block inside Write even after its context expires.
 	// Closing stdin aborts that write; delivery is then unknown and this
 	// transport must not accept another input. Join the callback before return.
+	var finish func(bool)
+	if transport.adapter.Provider() == ProviderClaude && (kind == InputPrompt || kind == InputSteer) {
+		finish = transport.beginSteerWrite(kind)
+	}
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(stopped)
-		transport.mu.Lock()
-		transport.closed = true
-		transport.mu.Unlock()
-		if transport.process.Stdin != nil {
-			if closeErr := transport.process.Stdin.Close(); closeErr != nil {
-				transport.mu.Lock()
-				transport.readErr = errors.Join(transport.readErr, closeErr)
-				transport.mu.Unlock()
-			}
-		}
+		transport.retireInput()
 	})
 	defer func() {
-		if !stop() {
+		cancelledWrite := !stop()
+		if cancelledWrite {
 			<-stopped
 		}
-		if ctx.Err() != nil {
-			err = ctx.Err()
+		if contextErr := ctx.Err(); contextErr != nil {
+			if !cancelledWrite {
+				transport.retireInput()
+			}
+			err = contextErr
+		}
+		// Publish a steer boundary only after the final delivery result is known.
+		if finish != nil {
+			finish(err == nil)
 		}
 	}()
-	if transport.adapter.Provider() == ProviderClaude && (kind == InputPrompt || kind == InputSteer) {
-		finish := transport.beginSteerWrite(kind)
-		defer func() { finish(err == nil && ctx.Err() == nil) }()
-	}
 	return transport.writeMessagesLocked(ctx, op, messages)
+}
+
+// retireInput fails closed on unknown delivery. Never resend any part of a
+// failed input, even when a queued Send passed its initial state check.
+func (transport *StreamTransport) retireInput() {
+	transport.mu.Lock()
+	transport.closed = true
+	transport.mu.Unlock()
+	if transport.process.Stdin != nil {
+		if err := transport.process.Stdin.Close(); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+			transport.mu.Lock()
+			transport.readErr = errors.Join(transport.readErr, err)
+			transport.mu.Unlock()
+		}
+	}
 }
