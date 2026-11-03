@@ -19,6 +19,9 @@ func validateProviderPermissions(request *SessionRequest, runtimeName string) er
 		return nil
 	}
 	p := request.ProviderPermissions
+	if err := validateProviderToolPolicy(request, runtimeName); err != nil {
+		return err
+	}
 	reject := func(reason string) error {
 		return durable.NewError(durable.CodeExecutionPolicyUnsupported, "provider_permissions", reason, nil)
 	}

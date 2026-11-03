@@ -46,6 +46,9 @@ func resolveNativeExecution(
 	}
 	if request.ProviderPermissions != nil && request.ProviderPermissions.Mode == "restricted" {
 		config.IsolateConfig = request.Runtime == "local"
+		config.ToolInventory = request.ProviderPermissions.AllowedTools
+		config.DeniedTools = append([]string(nil), request.ProviderPermissions.DeniedTools...)
+		config.EnforceToolPolicy = config.ToolInventory != nil || len(config.DeniedTools) > 0
 		config.PermissionMode = "default"
 		if request.ProviderPermissions.ApprovalPolicy == "never" {
 			config.PermissionMode = "dontAsk"

@@ -114,6 +114,7 @@ type skillCapabilities struct {
 }
 
 type providerPermissionCapabilities struct {
+	ToolPolicyAgents               []string                              `json:"tool_policy_agents"`
 	RestrictedLocalQualification   runtime.RestrictedLocalQualifications `json:"restricted_local_qualification"`
 	Modes                          []string                              `json:"modes"`
 	RestrictedRuntimes             []string                              `json:"restricted_runtimes"`
@@ -233,6 +234,7 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"api_version": "v1", "data": v1Capabilities{
 		AgentDVersion: s.version, CommitHash: s.commitHash, APIVersions: []string{"v1"},
 		ProviderPermissions: providerPermissionCapabilities{
+			ToolPolicyAgents:             []string{"claude"},
 			RestrictedLocalQualification: qualification,
 			Modes:                        []string{"restricted_docker", "unrestricted"}, RestrictedRuntimes: restrictedRuntimes, RestrictedLocalAgents: restrictedLocalAgents,
 			RestrictedLocalFileToolsAgents: restrictedLocalFileToolsAgents,

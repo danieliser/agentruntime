@@ -127,6 +127,7 @@ type EgressPolicyCapabilities struct {
 // ProviderPermissionCapabilities reports restricted-coding support. Callers
 // gate provider_permissions.egress_allowlist on EgressAllowlist.
 type ProviderPermissionCapabilities struct {
+	ToolPolicyAgents   []string `json:"tool_policy_agents"`
 	Modes              []string `json:"modes"`
 	RestrictedRuntimes []string `json:"restricted_runtimes"`
 	EgressAllowlist    bool     `json:"egress_allowlist"`

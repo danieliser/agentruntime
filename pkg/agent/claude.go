@@ -40,6 +40,16 @@ func (a *ClaudeAgent) BuildCmd(prompt string, cfg AgentConfig) ([]string, error)
 		cmd = append(cmd, "--dangerously-skip-permissions")
 	}
 
+	if cfg.EnforceToolPolicy {
+		if cfg.ToolInventory != nil {
+			cmd = append(cmd, "--tools", strings.Join(*cfg.ToolInventory, ","))
+		}
+		if len(cfg.DeniedTools) > 0 {
+			cmd = append(cmd, "--disallowedTools", strings.Join(cfg.DeniedTools, ","))
+		}
+		cmd = append(cmd, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands", "--safe-mode")
+	}
+
 	if cfg.IsolateConfig {
 		// The restricted transport flags come from the same builder as qualification.
 	} else if cfg.NativeStream {
@@ -77,7 +87,7 @@ func (a *ClaudeAgent) BuildCmd(prompt string, cfg AgentConfig) ([]string, error)
 	} else if cfg.NativeStream && cfg.SessionID != "" {
 		cmd = append(cmd, "--session-id", claudeProviderSessionID(cfg.SessionID))
 	}
-	if !cfg.EnforcePolicy {
+	if !cfg.EnforcePolicy && !cfg.EnforceToolPolicy {
 		for _, tool := range cfg.AllowedTools {
 			cmd = append(cmd, "--allowedTools", tool)
 		}

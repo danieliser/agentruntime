@@ -466,8 +466,13 @@ type UpdateChatConfigRequest struct {
 // Unlike ExecutionPolicy, this is not the managed public-research OS boundary.
 // Restricted coding uses provider-native controls on Docker and local runtimes.
 type ProviderPermissions struct {
-	Mode           string `json:"mode" yaml:"mode"`
-	ApprovalPolicy string `json:"approval_policy" yaml:"approval_policy"`
+	// AllowedTools is an exact built-in inventory for restricted Docker Claude.
+	// A pointer preserves the distinction between omitted and an empty inventory.
+	AllowedTools *[]string `json:"allowed_tools,omitempty" yaml:"allowed_tools,omitempty"`
+	// DeniedTools removes exact built-in names; deny takes precedence over allow.
+	DeniedTools    []string `json:"denied_tools,omitempty" yaml:"denied_tools,omitempty"`
+	Mode           string   `json:"mode" yaml:"mode"`
+	ApprovalPolicy string   `json:"approval_policy" yaml:"approval_policy"`
 	// Tools opts into file-only restricted local Claude; omitted preserves coding with a shell.
 	Tools string `json:"tools,omitempty" yaml:"tools,omitempty"`
 	// EgressAllowlist, when non-empty, moves restricted Docker coding onto a

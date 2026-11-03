@@ -49,6 +49,11 @@ type AgentConfig struct {
 	// AllowedTools restricts which tools the agent can use (agent-specific).
 	AllowedTools []string
 
+	// ToolInventory and DeniedTools enforce exact inventory rather than preapproval.
+	ToolInventory     *[]string
+	DeniedTools       []string
+	EnforceToolPolicy bool
+
 	// IsolateConfig disables ambient Claude settings and customizations.
 	IsolateConfig bool
 	// EnforcePolicy selects provider flags that implement an explicit AgentD
