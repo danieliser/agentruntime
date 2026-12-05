@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,13 +23,13 @@ func (r *DockerRuntime) PurgeSessionState(ctx context.Context, sessionID string,
 	}
 	report.Containers = strings.Fields(output)
 	volume := dockerVolumeName(sessionID)
-	volumeExists := false
-	if _, err := dockerOutputHost(ctx, r.cfg.Host, "volume", "inspect", volume); err == nil {
-		volumeExists = true
+	volumeOwned := false
+	if labels, err := dockerOutputHost(ctx, r.cfg.Host, "volume", "inspect", "--format", "{{json .Labels}}", volume); err == nil {
+		volumeOwned = agentdVolumeLabels(labels, sessionID)
 	} else if !dockerVolumeMissing(err) {
 		return report, fmt.Errorf("inspect provider-state volume: %w", err)
 	}
-	if volumeExists && !keepVolume {
+	if volumeOwned && !keepVolume {
 		report.Volumes = []string{volume}
 	}
 	if dryRun {
@@ -50,6 +51,16 @@ func (r *DockerRuntime) PurgeSessionState(ctx context.Context, sessionID string,
 		errs = append(errs, err)
 	}
 	return report, errors.Join(errs...)
+}
+
+// agentdVolumeLabels reports whether a volume's labels show AgentD made it for
+// this session: a session volume or a portable-resume import.
+func agentdVolumeLabels(inspected, sessionID string) bool {
+	var labels map[string]string
+	if json.Unmarshal([]byte(strings.TrimSpace(inspected)), &labels) != nil {
+		return false
+	}
+	return labels["agentruntime.session_id"] == sessionID || labels["agentruntime.portable_state"] == "true"
 }
 
 func dockerVolumeMissing(err error) bool {

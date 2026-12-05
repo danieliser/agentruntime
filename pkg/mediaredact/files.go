@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,159 +43,68 @@ func IsRecordFile(name string) bool {
 	}
 }
 
-// RewriteFile redacts every line of a regular file in place. The rewrite goes
-// to a private temporary file in the same directory and replaces the original
-// atomically, keeping its mode and modification time. Symlinks are refused.
-func RewriteFile(path string, mode Mode) (FileReport, error) {
-	report := FileReport{FilesScanned: 1}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return report, err
-	}
-	if !info.Mode().IsRegular() {
-		return report, fmt.Errorf("redact %s: not a regular file", path)
-	}
-	report.BytesBefore = info.Size()
-	report.BytesAfter = info.Size()
-	source, err := os.Open(path)
-	if err != nil {
-		return report, err
-	}
-	defer source.Close()
-	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".redact-*")
-	if err != nil {
-		return report, err
-	}
-	tempPath := temp.Name()
-	keep := false
-	defer func() {
-		_ = temp.Close()
-		if !keep {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := temp.Chmod(info.Mode().Perm()); err != nil {
-		return report, err
-	}
-	reader := bufio.NewReaderSize(source, 1<<20)
-	writer := bufio.NewWriterSize(temp, 1<<20)
-	var written int64
+// maxRecordLine bounds one buffered line. Provider records carry at most a
+// few tens of megabytes of base64 per line; anything longer is refused rather
+// than buffered.
+const maxRecordLine = 256 << 20
+
+// ErrLineTooLong reports a record line above maxRecordLine.
+var ErrLineTooLong = errors.New("record line exceeds 256 MiB")
+
+// redactLines streams src to dst one line at a time, redacting each line.
+// Lines without media are copied byte for byte.
+func redactLines(dst io.Writer, src io.Reader, mode Mode) (payloads int, written int64, err error) {
+	reader := bufio.NewReaderSize(src, 1<<20)
+	var line []byte
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line = line[:0]
+		var readErr error
+		for {
+			var chunk []byte
+			chunk, readErr = reader.ReadSlice('\n')
+			if len(line)+len(chunk) > maxRecordLine {
+				return payloads, written, ErrLineTooLong
+			}
+			line = append(line, chunk...)
+			if !errors.Is(readErr, bufio.ErrBufferFull) {
+				break
+			}
+		}
 		if len(line) > 0 {
 			body := bytes.TrimSuffix(line, []byte{'\n'})
 			redacted, count := Redact(body, mode)
-			report.Payloads += count
-			n, err := writer.Write(redacted)
+			payloads += count
+			n, err := dst.Write(redacted)
 			written += int64(n)
 			if err != nil {
-				return report, err
+				return payloads, written, err
 			}
 			if len(body) < len(line) {
-				if err := writer.WriteByte('\n'); err != nil {
-					return report, err
+				n, err := dst.Write([]byte{'\n'})
+				written += int64(n)
+				if err != nil {
+					return payloads, written, err
 				}
-				written++
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
-			break
+			return payloads, written, nil
 		}
 		if readErr != nil {
-			return report, readErr
+			return payloads, written, readErr
 		}
 	}
-	if report.Payloads == 0 {
-		return report, nil
-	}
-	if err := writer.Flush(); err != nil {
-		return report, err
-	}
-	if err := temp.Sync(); err != nil {
-		return report, err
-	}
-	if err := temp.Close(); err != nil {
-		return report, err
-	}
-	if err := os.Chtimes(tempPath, info.ModTime(), info.ModTime()); err != nil {
-		return report, err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return report, err
-	}
-	keep = true
-	report.FilesRewritten = 1
-	report.BytesAfter = written
-	return report, nil
 }
 
-// IsMediaFile reports whether a regular file's content sniffs as image,
-// audio, video or PDF.
-func IsMediaFile(path string) (bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	head := make([]byte, 512)
-	n, err := io.ReadFull(file, head)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-	return n > 0 && isMediaType(sniff(head[:n])), nil
+// isMediaHead reports whether the first bytes of a file sniff as media.
+func isMediaHead(head []byte) bool {
+	return len(head) > 0 && isMediaType(sniff(head))
 }
-
-// RedactTree redacts a provider home or state tree in place: JSON record files
-// are rewritten in mode, and files whose content is media are removed when
-// removeMedia is set. Symlinks are never followed or changed.
-func RedactTree(root string, mode Mode, removeMedia bool) (FileReport, error) {
-	var report FileReport
-	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
-		return report, nil
-	}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, fs.ErrNotExist) {
-				return nil
-			}
-			return walkErr
-		}
-		if entry.IsDir() || !entry.Type().IsRegular() {
-			return nil
-		}
-		if IsRecordFile(entry.Name()) {
-			fileReport, err := RewriteFile(path, mode)
-			report.Add(fileReport)
-			return err
-		}
-		if !removeMedia {
-			return nil
-		}
-		media, err := IsMediaFile(path)
-		if err != nil || !media {
-			return err
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-		report.FilesScanned++
-		report.FilesRemoved++
-		report.BytesBefore += info.Size()
-		return nil
-	})
-	return report, err
-}
-
-// maxTarRecordBytes bounds one buffered transcript entry while filtering.
-const maxTarRecordBytes = 1 << 30
 
 // FilterTar copies a tar stream from src to dst, redacting JSON record entries
-// in mode and dropping entries whose content is media. Other entries are
-// copied unchanged.
+// in mode and dropping entries whose content is media. Entries are streamed:
+// only the first 512 bytes are held to sniff media, and redacted records are
+// spooled to a private temporary file to learn their new size.
 func FilterTar(dst io.Writer, src io.Reader, mode Mode) (FileReport, error) {
 	var report FileReport
 	reader := tar.NewReader(src)
@@ -218,36 +126,72 @@ func FilterTar(dst io.Writer, src io.Reader, mode Mode) (FileReport, error) {
 			}
 			continue
 		}
-		if header.Size > maxTarRecordBytes {
-			return report, fmt.Errorf("filter tar: entry %s exceeds %d bytes", header.Name, maxTarRecordBytes)
-		}
-		content, err := io.ReadAll(io.LimitReader(reader, maxTarRecordBytes+1))
-		if err != nil {
+		head := make([]byte, 512)
+		n, err := io.ReadFull(reader, head)
+		if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 			return report, err
 		}
+		head = head[:n]
 		report.FilesScanned++
-		report.BytesBefore += int64(len(content))
-		if isMediaType(sniff(content)) {
+		report.BytesBefore += header.Size
+		if isMediaHead(head) {
+			if _, err := io.Copy(io.Discard, reader); err != nil {
+				return report, err
+			}
 			report.FilesRemoved++
 			continue
 		}
-		if IsRecordFile(header.Name) {
-			redacted, count := LinesCount(content, mode)
-			if count > 0 {
-				report.FilesRewritten++
-				report.Payloads += count
-				content = redacted
+		body := io.MultiReader(bytes.NewReader(head), reader)
+		if !IsRecordFile(header.Name) {
+			if err := writer.WriteHeader(header); err != nil {
+				return report, err
 			}
+			if _, err := io.Copy(writer, body); err != nil {
+				return report, err
+			}
+			report.BytesAfter += header.Size
+			continue
 		}
-		copyHeader := *header
-		copyHeader.Size = int64(len(content))
-		if err := writer.WriteHeader(&copyHeader); err != nil {
-			return report, err
+		size, payloads, err := filterTarRecord(writer, header, body, mode)
+		if err != nil {
+			return report, fmt.Errorf("filter tar entry %s: %w", header.Name, err)
 		}
-		if _, err := writer.Write(content); err != nil {
-			return report, err
+		if payloads > 0 {
+			report.FilesRewritten++
+			report.Payloads += payloads
 		}
-		report.BytesAfter += int64(len(content))
+		report.BytesAfter += size
 	}
 	return report, writer.Close()
+}
+
+func filterTarRecord(writer *tar.Writer, header *tar.Header, body io.Reader, mode Mode) (int64, int, error) {
+	spool, err := os.CreateTemp("", "agentd-redact-*")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() {
+		_ = spool.Close()
+		_ = os.Remove(spool.Name())
+	}()
+	buffered := bufio.NewWriterSize(spool, 1<<20)
+	payloads, written, err := redactLines(buffered, body, mode)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := buffered.Flush(); err != nil {
+		return 0, 0, err
+	}
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		return 0, 0, err
+	}
+	copyHeader := *header
+	copyHeader.Size = written
+	if err := writer.WriteHeader(&copyHeader); err != nil {
+		return 0, 0, err
+	}
+	if _, err := io.CopyN(writer, spool, written); err != nil {
+		return 0, 0, err
+	}
+	return written, payloads, nil
 }

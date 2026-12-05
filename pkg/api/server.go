@@ -67,7 +67,7 @@ type Server struct {
 	// persistMedia stores image, audio and document payloads as received.
 	// False (the default) stores markers; see pkg/mediaredact.
 	persistMedia bool
-	purgeMu      sync.Mutex
+	purgeMu      sync.RWMutex // purge holds it; spawns that resume a session hold it shared
 
 	// Chat subsystem (named persistent chats).
 	chatRegistry *chat.Registry

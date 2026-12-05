@@ -53,9 +53,6 @@ type purgeSessionReport struct {
 	Records   durable.PurgeCounts        `json:"records"`
 	Files     []purgedPath               `json:"files"`
 	Runtime   runtime.SessionPurgeReport `json:"runtime"`
-	// KeptVolume names a provider-state volume left in place because a
-	// session that is not being purged resumes from it.
-	KeptVolume string `json:"kept_volume,omitempty"`
 }
 
 type purgeResponse struct {
@@ -194,10 +191,30 @@ func (s *Server) purgeSessions(parent context.Context, ids []string, before time
 	for _, id := range ids {
 		targets[id] = true
 	}
-	needed := volumesStillNeeded(sessions, targets)
+	resumedBy := resumedByOthers(sessions, targets)
+	for _, live := range s.sessions.List() {
+		// A live legacy session can resume from a durable one without a
+		// durable record of its own.
+		if live.VolumeName != "" && !targets[live.ID] {
+			if root, ok := strings.CutPrefix(live.VolumeName, "agentruntime-vol-"); ok && resumedBy[root] == "" {
+				resumedBy[root] = live.ID
+			}
+		}
+	}
+	chats := s.chatSessionIDs()
 
 	for _, id := range ids {
-		report := s.purgeOne(ctx, purger, id, needed[id], dryRun)
+		var report purgeSessionReport
+		switch {
+		case resumedBy[id] != "":
+			report = purgeSessionReport{SessionID: id, Files: []purgedPath{}, Status: purgeStatusConflict,
+				Error: fmt.Sprintf("session %s resumes from this session; purge them together", resumedBy[id])}
+		case chats[id]:
+			report = purgeSessionReport{SessionID: id, Files: []purgedPath{}, Status: purgeStatusConflict,
+				Error: "a named chat references this session; delete the chat first"}
+		default:
+			report = s.purgeOne(ctx, purger, id, dryRun)
+		}
 		response.add(report)
 	}
 	if !before.IsZero() {
@@ -249,7 +266,7 @@ func (response *purgeResponse) add(report purgeSessionReport) {
 
 // purgeOne removes one terminal session's files and runtime objects first and
 // its durable rows last, so a failed cleanup can be retried from the record.
-func (s *Server) purgeOne(ctx context.Context, purger durable.SessionPurger, id string, keepVolume, dryRun bool) purgeSessionReport {
+func (s *Server) purgeOne(ctx context.Context, purger durable.SessionPurger, id string, dryRun bool) purgeSessionReport {
 	report := purgeSessionReport{SessionID: id, Files: []purgedPath{}}
 	if !safeSessionPathElement(id) {
 		report.Status, report.Error = purgeStatusFailed, "invalid session ID"
@@ -284,13 +301,17 @@ func (s *Server) purgeOne(ctx context.Context, purger durable.SessionPurger, id 
 	for _, path := range paths {
 		report.Files = append(report.Files, purgedPath{Path: s.relativeDataPath(path), Bytes: pathBytes(path)})
 	}
-	runtimePurger, _ := s.RuntimeFor(stored.Runtime).(runtime.SessionStatePurger)
-	if keepVolume && runtimePurger != nil {
-		report.KeptVolume = "agentruntime-vol-" + id
+	sessionRuntime := s.RuntimeFor(stored.Runtime)
+	if sessionRuntime == nil {
+		// Without the runtime its containers and volume cannot be found
+		// again once the record is gone, so keep the record.
+		report.Status, report.Error = purgeStatusFailed, fmt.Sprintf("runtime %q is not configured on this daemon; its containers and volumes cannot be removed", stored.Runtime)
+		return report
 	}
+	runtimePurger, _ := sessionRuntime.(runtime.SessionStatePurger)
 	if dryRun {
 		if runtimePurger != nil {
-			if planned, err := runtimePurger.PurgeSessionState(ctx, id, keepVolume, true); err == nil {
+			if planned, err := runtimePurger.PurgeSessionState(ctx, id, false, true); err == nil {
 				report.Runtime = planned
 			} else {
 				report.Error = "runtime state not listed: " + err.Error()
@@ -301,7 +322,7 @@ func (s *Server) purgeOne(ctx context.Context, purger durable.SessionPurger, id 
 	}
 	var failures []error
 	if runtimePurger != nil {
-		removed, err := runtimePurger.PurgeSessionState(ctx, id, keepVolume, false)
+		removed, err := runtimePurger.PurgeSessionState(ctx, id, false, false)
 		report.Runtime = removed
 		if err != nil {
 			failures = append(failures, err)
@@ -523,9 +544,11 @@ func (s *Server) chatSessionIDs() map[string]bool {
 	return referenced
 }
 
-// volumesStillNeeded marks every session whose provider-state volume a
-// session outside targets resumes from (its resume_session ancestors).
-func volumesStillNeeded(sessions []durable.Session, targets map[string]bool) map[string]bool {
+// resumedByOthers maps every session that a session outside targets resumes
+// from (directly or through its resume_session ancestors) to that session.
+// Resumed sessions share their lineage root's volume and find it through
+// these records, so an ancestor is purged only together with its descendants.
+func resumedByOthers(sessions []durable.Session, targets map[string]bool) map[string]string {
 	parents := make(map[string]string, len(sessions))
 	for _, stored := range sessions {
 		var manifest struct {
@@ -535,7 +558,7 @@ func volumesStillNeeded(sessions []durable.Session, targets map[string]bool) map
 			parents[stored.ID] = manifest.ResumeSession
 		}
 	}
-	needed := make(map[string]bool)
+	resumedBy := make(map[string]string)
 	for _, stored := range sessions {
 		if targets[stored.ID] {
 			continue
@@ -546,11 +569,13 @@ func volumesStillNeeded(sessions []durable.Session, targets map[string]bool) map
 			if !ok {
 				break
 			}
-			needed[parent] = true
+			if resumedBy[parent] == "" {
+				resumedBy[parent] = stored.ID
+			}
 			current = parent
 		}
 	}
-	return needed
+	return resumedBy
 }
 
 func (s *Server) relativeDataPath(path string) string {
@@ -589,4 +614,15 @@ func uniqueSorted(values []string) []string {
 	}
 	sort.Strings(result)
 	return result
+}
+
+// holdResumeSource keeps a purge from removing the session (and lineage
+// volume) a spawn resumes from until the new session is recorded, so the
+// purge's view of which sessions are still resumed stays exact.
+func (s *Server) holdResumeSource(resumeSession string) func() {
+	if resumeSession == "" {
+		return func() {}
+	}
+	s.purgeMu.RLock()
+	return s.purgeMu.RUnlock
 }

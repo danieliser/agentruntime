@@ -33,13 +33,12 @@ type PurgedPath struct {
 // SessionPurgeResult reports one session. Status is purged, would_purge,
 // conflict (still live), not_found or failed.
 type SessionPurgeResult struct {
-	SessionID  string                     `json:"session_id"`
-	Status     string                     `json:"status"`
-	Error      string                     `json:"error,omitempty"`
-	Records    durable.PurgeCounts        `json:"records"`
-	Files      []PurgedPath               `json:"files"`
-	Runtime    runtime.SessionPurgeReport `json:"runtime"`
-	KeptVolume string                     `json:"kept_volume,omitempty"`
+	SessionID string                     `json:"session_id"`
+	Status    string                     `json:"status"`
+	Error     string                     `json:"error,omitempty"`
+	Records   durable.PurgeCounts        `json:"records"`
+	Files     []PurgedPath               `json:"files"`
+	Runtime   runtime.SessionPurgeReport `json:"runtime"`
 }
 
 // PurgeReport is the server's account of a purge.

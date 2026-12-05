@@ -21,6 +21,7 @@ import (
 // named chats. It writes the same v1 ledger as POST /api/v1/sessions.
 func (s *Server) spawnDurableSession(ctx context.Context, req SessionRequest) (*session.Session, durable.Session, error) {
 	const op = "spawn_durable_session"
+	defer s.holdResumeSource(req.ResumeSession)()
 	if s.durableStore == nil || s.eventBroker == nil {
 		return nil, durable.Session{}, durable.NewError(durable.CodeIndeterminate, op, "durable session services unavailable", nil)
 	}

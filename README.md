@@ -712,8 +712,15 @@ live one. `POST /api/v1/sessions/purge` takes exactly one of `ids` or `before`
 `not_found` or `failed`; `before` also removes orphaned logs and provider homes
 older than the cutoff. Both accept `dry_run` and `reclaim` (default true: the
 database is vacuumed when idle, otherwise incremental vacuum and a WAL
-truncate). A persist volume still used by a resumed session is kept and named
-in `kept_volume`. The response lists every path removed with its size.
+truncate). The response lists every path removed with its size.
+
+A session is reported as `conflict` and left untouched while it is live, while
+a named chat references it, or while a session outside the request resumes from
+it (resumed sessions share their lineage's volume, so a lineage is purged
+together). A session whose runtime is not configured on this daemon is
+reported as `failed` and kept, because its containers could not be found again.
+Provider homes are redacted and purged without following symlinks, so an agent
+cannot redirect either to files outside its home.
 
 Data stored by an earlier version can be rewritten into marker form once, with
 the daemon stopped:

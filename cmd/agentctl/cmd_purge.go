@@ -128,9 +128,6 @@ func purgeSummary(report *agentclient.PurgeReport) string {
 			}
 			line += ")"
 		}
-		if session.KeptVolume != "" {
-			line += " kept volume " + session.KeptVolume + " (still used by a resumed session)"
-		}
 		if session.Error != "" {
 			line += ": " + session.Error
 		}

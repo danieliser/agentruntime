@@ -63,6 +63,7 @@ func (s *Server) createSession(c *gin.Context, req SessionRequest) {
 		return
 	}
 	defer s.endAdmission()
+	defer s.holdResumeSource(req.ResumeSession)()
 	if req.Agent == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "agent is required"})
 		return
@@ -476,6 +477,7 @@ func (s *Server) SpawnSession(ctx context.Context, req SessionRequest) (*session
 		sess, _, err := s.spawnDurableSession(ctx, req)
 		return sess, err
 	}
+	defer s.holdResumeSource(req.ResumeSession)()
 	if req.ProviderPermissions != nil && req.ProviderPermissions.Mode == "restricted" {
 		return nil, durable.NewError(durable.CodeExecutionPolicyUnsupported, "spawn_session", "restricted provider permissions require durable native session services", nil)
 	}
