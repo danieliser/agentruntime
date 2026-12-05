@@ -15,6 +15,8 @@ func RegisterRoutes(r *gin.Engine, s *Server) {
 		v1.POST("/sessions", s.handleV1CreateSession)
 		v1.GET("/sessions", s.handleV1ListSessions)
 		v1.GET("/sessions/:id", s.handleV1GetSession)
+		v1.DELETE("/sessions/:id", s.handleV1PurgeSession)
+		v1.POST("/sessions/purge", s.handleV1PurgeSessions)
 		v1.GET("/sessions/:id/receipt", s.handleV1GetTerminalReceipt)
 		v1.GET("/sessions/:id/result", s.handleV1GetStructuredResult)
 		v1.POST("/sessions/:id/resume-state", s.handleV1CreateResumeState)

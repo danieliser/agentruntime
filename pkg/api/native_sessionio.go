@@ -28,7 +28,7 @@ func AttachNativeSessionIO(
 	generation int64,
 	providerID string,
 	initialPrompt string,
-	diagnosticValues []string,
+	diagnostics diagnosticLog,
 	stopOnTurnCompletion bool,
 	reconnect bool,
 	policy nativeprotocol.InputPolicy,
@@ -103,7 +103,7 @@ func AttachNativeSessionIO(
 		onAttach(transport)
 	}
 
-	logWriter, err := session.NewLogWriter(logDir, nativeGenerationLogID(sess.ID, generation), session.WithDiagnosticRedactions(diagnosticValues...))
+	logWriter, err := session.NewLogWriter(logDir, nativeGenerationLogID(sess.ID, generation), diagnostics.options()...)
 	if err != nil {
 		log.Printf("[session %s] warning: native log file creation failed: %v", sess.ID, err)
 	}
@@ -246,6 +246,7 @@ func AttachNativeSessionIO(
 			FailureReason: failureReason, ArtifactHash: artifactHash, Err: nativeExit.Err,
 		}
 		log.Printf("[session %s] native transport exited: code=%d err=%v stream_err=%v replay_bytes=%d", sess.ID, result.Code, result.Err, streamErr, sess.Replay.TotalBytes())
+		diagnostics.redactProviderHomes(sess.ID)
 		sess.SetCompleted(result.Code)
 		if onExit != nil {
 			onExit(result, streamErr)

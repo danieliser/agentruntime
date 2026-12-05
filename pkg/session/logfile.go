@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/danieliser/agentruntime/pkg/mediaredact"
 )
 
 const (
@@ -33,6 +35,7 @@ type LogWriter struct {
 	file       *os.File
 	path       string
 	redactions [][]byte
+	keepMedia  bool
 	pending    []byte
 	discarding bool
 	mu         sync.Mutex
@@ -40,6 +43,15 @@ type LogWriter struct {
 
 type logWriterConfig struct {
 	redactions []string
+	keepMedia  bool
+}
+
+// WithPersistMedia keeps image, audio and document payloads in the
+// diagnostic mirror. By default each payload is replaced with a marker.
+func WithPersistMedia(keep bool) LogWriterOption {
+	return func(config *logWriterConfig) {
+		config.keepMedia = keep
+	}
 }
 
 // LogWriterOption configures diagnostic-only log behavior.
@@ -82,7 +94,7 @@ func NewLogWriter(dir, sessionID string, options ...LogWriterOption) (*LogWriter
 			option(&config)
 		}
 	}
-	return &LogWriter{file: f, path: path, redactions: diagnosticRedactionVariants(config.redactions)}, nil
+	return &LogWriter{file: f, path: path, redactions: diagnosticRedactionVariants(config.redactions), keepMedia: config.keepMedia}, nil
 }
 
 // LogFilePath returns the canonical NDJSON log file path for a session.
@@ -196,6 +208,9 @@ func (l *LogWriter) Path() string {
 }
 
 func (l *LogWriter) sanitize(record []byte) []byte {
+	if !l.keepMedia {
+		record, _ = mediaredact.Record(record)
+	}
 	result := append([]byte(nil), record...)
 	for _, value := range l.redactions {
 		result = bytes.ReplaceAll(result, value, []byte("[REDACTED]"))

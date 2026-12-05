@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,5 +325,37 @@ func TestDrainWriterRedactsOnlyDiagnosticMirrorAndPreservesReplayBytes(t *testin
 	}
 	if strings.Contains(string(logged), "private prompt") || !strings.Contains(string(logged), "[REDACTED]") {
 		t.Fatalf("diagnostic mirror was not independently redacted: %q", logged)
+	}
+}
+
+func TestLogWriterReplacesMediaPayloadsSplitAcrossWrites(t *testing.T) {
+	image := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	for len(image) < 1500 {
+		image = append(image, byte(len(image)%239))
+	}
+	encoded := base64.StdEncoding.EncodeToString(image)
+	record := []byte(`{"type":"user","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + encoded + `"}}]}}` + "\n")
+	for _, keep := range []bool{false, true} {
+		dir := t.TempDir()
+		writer, err := NewLogWriter(dir, "media", WithPersistMedia(keep))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(record[:100]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(record[100:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(writer.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contains := strings.Contains(string(got), encoded[:40]); contains != keep {
+			t.Fatalf("keep=%v: log holds payload = %v: %s", keep, contains, got)
+		}
 	}
 }

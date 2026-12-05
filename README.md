@@ -656,11 +656,79 @@ AgentD defaults to `~/.agentd`:
   logs/               diagnostic NDJSON mirrors and output hashes
   sessions/           reconstructable materialized session files
   credentials/        AgentD-managed credential copies when enabled
+  claude-sessions/    per-session Claude homes (media redacted at process exit)
+  codex-sessions/     per-session Codex homes (media redacted at process exit)
+  resume-states/      portable resume bundles (media redacted on copy-out)
+  agentd.lock         held by the running daemon; maintenance takes it exclusively
 ```
 
 The SQLite store is authoritative for v1 replay. Compatibility logs and in-memory replay buffers are not accepted as proof of a complete durable event history.
 
 Never place secret values in durable request metadata. Environment secrets must be explicitly named in `secret_grants`; values are launch-only and excluded from the reconstructable request manifest and logs.
+
+## Media redaction and session purge
+
+AgentD does not keep image, audio, video or PDF payloads that pass through a
+session, in either direction. Before a record is stored, each payload is
+replaced by a marker that keeps the block type, media type, byte length and
+sha256:
+
+```json
+{"type":"image","source":{"type":"agentd_redacted","encoding":"base64","media_type":"image/png","byte_length":48213,"sha256":"sha256:9f2c…"}}
+```
+
+Strings that carried media become `agentd-redacted:image/png;bytes=48213;sha256=…`.
+This applies to durable events, activity and replay, observer plugins and
+diagnostic logs. Live subscribers (SSE, WebSocket, CLI attach) still receive
+each record exactly as the provider produced it. Provider homes that AgentD
+manages (`claude-sessions/<id>`, `codex-sessions/<id>`) are redacted when each
+provider process exits, using text placeholders the provider still accepts on
+resume, and media files in them are deleted; Docker sessions remove these
+directories when the container ends. Portable resume bundles are redacted on
+copy-out. `--redact-media=false` (or `AGENTD_REDACT_MEDIA=false`) restores the
+2.6.3 behaviour.
+
+Not covered: prompt text kept in a session's request manifest, `backups/`
+snapshots, data written by external observer plugins, and transcripts a
+local-runtime provider writes into the host user's own `~/.claude` or
+`~/.codex`.
+
+Purge a finished session and everything stored for it (events, receipts, logs,
+provider homes, observer checkpoints, resume bundles, labeled containers and
+its persist volume). Live sessions are refused, not stopped:
+
+```sh
+agentctl purge SESSION_ID --dry-run       # report only
+agentctl purge SESSION_ID OTHER_ID        # purge
+agentctl purge --before 7d                # every terminal session older than 7 days
+agentd_curl -X DELETE http://127.0.0.1:38093/api/v1/sessions/SESSION_ID
+agentd_curl -X POST http://127.0.0.1:38093/api/v1/sessions/purge \
+  -H 'Content-Type: application/json' -d '{"before":"2026-12-01T00:00:00Z","dry_run":true}'
+```
+
+`DELETE /api/v1/sessions/{id}` returns 404 for an unknown session and 409 for a
+live one. `POST /api/v1/sessions/purge` takes exactly one of `ids` or `before`
+(RFC 3339) and reports each session as `purged`, `would_purge`, `conflict`,
+`not_found` or `failed`; `before` also removes orphaned logs and provider homes
+older than the cutoff. Both accept `dry_run` and `reclaim` (default true: the
+database is vacuumed when idle, otherwise incremental vacuum and a WAL
+truncate). A persist volume still used by a resumed session is kept and named
+in `kept_volume`. The response lists every path removed with its size.
+
+Data stored by an earlier version can be rewritten into marker form once, with
+the daemon stopped:
+
+```sh
+# stop agentd (launchctl/systemctl), then:
+agentd -redact-existing-media -data-dir ~/.agentd
+# start agentd again
+```
+
+It prints a JSON report (events, log and transcript files rewritten, media
+files removed, bundles rewritten, database size before and after) and refuses
+to run while any agentd uses the data directory. It does not change `backups/`
+or Docker persist volumes; it lists them under `not_changed` so you can purge
+or delete them.
 
 ## Docker reconstruction
 

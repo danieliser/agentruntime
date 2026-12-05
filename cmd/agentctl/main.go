@@ -111,10 +111,14 @@ func extractForceFlag(args []string) ([]string, bool) {
 func helpText() string {
 	return `agentctl controls and reads AgentD sessions by session ID.
 Commands: run, status, ls, since, grep, wait, result, approvals,
-          prompt, steer, interrupt, cancel, terminate, resume, approve, deny, mark.
+          prompt, steer, interrupt, cancel, terminate, resume, approve, deny, mark, purge.
 Global flags: --url URL, --as CALLER, --json, --raw.
 Controls for managed sessions require their orchestrator's wrapper or --force
 before the session ID. mark ID --as CALLER [--restore SEQUENCE|none]
 [--cursor-dir DIR] [--json] records or restores a control mark. mark requires
-an explicit --as; wrappers must use the same --cursor-dir for mark and wait.`
+an explicit --as; wrappers must use the same --cursor-dir for mark and wait.
+purge ID... | --before TIME [--dry-run] [--no-reclaim] removes every stored trace
+of terminal sessions (events, logs, provider files, containers, volumes) and
+reclaims database space. TIME is RFC 3339, YYYY-MM-DD or an age (72h, 7d).
+Live sessions are refused, never stopped.`
 }

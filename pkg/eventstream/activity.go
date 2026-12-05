@@ -185,3 +185,10 @@ func (state activityState) view(session durable.Session, now time.Time) Activity
 	}
 	return activity
 }
+
+// Forget drops a session's cached activity, for example after a purge.
+func (tracker *ActivityTracker) Forget(sessionID string) {
+	tracker.mu.Lock()
+	delete(tracker.entries, sessionID)
+	tracker.mu.Unlock()
+}

@@ -103,6 +103,19 @@ type TerminalContainerReleaser interface {
 	ReleaseContainer(ctx context.Context, sessionID string) error
 }
 
+// SessionStatePurger removes what a runtime keeps for one terminal session:
+// its containers, per-launch materialization and policy objects, and its
+// provider-state volume unless keepVolume is set. dryRun only reports.
+type SessionStatePurger interface {
+	PurgeSessionState(ctx context.Context, sessionID string, keepVolume, dryRun bool) (SessionPurgeReport, error)
+}
+
+// SessionPurgeReport names the runtime objects a purge removed.
+type SessionPurgeReport struct {
+	Containers []string `json:"containers,omitempty"`
+	Volumes    []string `json:"volumes,omitempty"`
+}
+
 // StoppedContainerPruner removes only AgentD-labeled containers that Docker
 // proves have been stopped since before the supplied cutoff.
 type StoppedContainerPruner interface {

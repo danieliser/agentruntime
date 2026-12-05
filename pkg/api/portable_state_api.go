@@ -162,9 +162,13 @@ func (s *Server) createPortableResumeState(ctx context.Context, sessionID string
 		ProviderStateTarget: target, ImageReference: generation.ImageReference,
 		ImageDigest: generation.ImageDigest, CreatedAt: time.Now().UTC(),
 	}
-	id, manifest, err := s.resumeStates.Export(ctx, manifest, func(exportCtx context.Context, writer io.Writer) error {
+	exporter := func(exportCtx context.Context, writer io.Writer) error {
 		return driver.ExportProviderState(exportCtx, stored.Agent, "agentruntime-vol-"+rootID, writer)
-	})
+	}
+	if !s.persistMedia {
+		exporter = redactingTarExporter(exporter)
+	}
+	id, manifest, err := s.resumeStates.Export(ctx, manifest, exporter)
 	if err != nil {
 		return "", portableResumeManifest{}, durable.NewError(durable.CodeIndeterminate, op, "export portable provider state", err)
 	}

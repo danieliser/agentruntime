@@ -13,12 +13,12 @@ import (
 
 // AttachSessionIO starts stdout/stderr drain goroutines and an exit watcher for
 // a session handle, mirroring the normal create-session lifecycle.
-func AttachSessionIO(sess *session.Session, logDir string, diagnosticValues []string, onExit ...func(runtime.ExitResult)) {
+func AttachSessionIO(sess *session.Session, logDir string, diagnostics diagnosticLog, onExit ...func(runtime.ExitResult)) {
 	if sess == nil || sess.Handle == nil {
 		return
 	}
 
-	logw, err := session.NewLogWriter(logDir, sess.ID, session.WithDiagnosticRedactions(diagnosticValues...))
+	logw, err := session.NewLogWriter(logDir, sess.ID, diagnostics.options()...)
 	if err != nil {
 		log.Printf("[session %s] warning: log file creation failed: %v", sess.ID, err)
 	}
@@ -56,6 +56,7 @@ func AttachSessionIO(sess *session.Session, logDir string, diagnosticValues []st
 			}
 		}
 		log.Printf("[session %s] exited: code=%d err=%v replay_bytes=%d", sess.ID, result.Code, result.Err, sess.Replay.TotalBytes())
+		diagnostics.redactProviderHomes(sess.ID)
 		sess.SetCompleted(result.Code)
 		for _, callback := range onExit {
 			if callback != nil {

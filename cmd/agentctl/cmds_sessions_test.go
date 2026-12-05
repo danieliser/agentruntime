@@ -109,7 +109,7 @@ func TestApprovalDecisionUsesExistingEndpoint(t *testing.T) {
 }
 
 func TestCommandRegistryUsesImplementedHandlers(t *testing.T) {
-	for _, name := range []string{"run", "status", "grep", "steer", "prompt", "interrupt", "cancel", "terminate", "resume", "approvals", "approve", "deny", "result", "ls"} {
+	for _, name := range []string{"run", "status", "grep", "steer", "prompt", "interrupt", "cancel", "terminate", "resume", "approvals", "approve", "deny", "result", "ls", "purge"} {
 		if commandRegistry[name] == nil || reflect.ValueOf(commandRegistry[name]).Pointer() == reflect.ValueOf(skeletonHandler).Pointer() {
 			t.Errorf("%s is not registered", name)
 		}

@@ -64,6 +64,10 @@ type Server struct {
 	cleanupWG              sync.WaitGroup
 	resumeStates           *resumeStateStore
 	skillBundles           *skills.Store
+	// persistMedia stores image, audio and document payloads as received.
+	// False (the default) stores markers; see pkg/mediaredact.
+	persistMedia bool
+	purgeMu      sync.Mutex
 
 	// Chat subsystem (named persistent chats).
 	chatRegistry *chat.Registry
@@ -148,6 +152,12 @@ type ServerConfig struct {
 
 	// CLIUpdates reports the Docker image CLI auto-updater. Optional.
 	CLIUpdates CLIUpdateStatus
+
+	// PersistMedia keeps image, audio and document payloads in stored
+	// events, diagnostic logs, provider transcripts and resume bundles.
+	// False (the default, --redact-media) stores markers instead. The event
+	// broker is configured separately with Broker.SetPersistMedia.
+	PersistMedia bool
 
 	// RuntimeProbeInterval controls passive runtime readiness refreshes.
 	// Zero uses the production default.
@@ -264,6 +274,7 @@ func NewServer(sessions *session.Manager, rt runtime.Runtime, agents *agent.Regi
 		s.eventBroker = cfgs[0].EventBroker
 		s.observers = cfgs[0].ObserverService
 		s.cliUpdates = cfgs[0].CLIUpdates
+		s.persistMedia = cfgs[0].PersistMedia
 	}
 	s.readiness = newRuntimeReadinessMonitor(runtimes, configuredRuntimeReadiness(cfgs...))
 

@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 //go:embed migrations/*.sql
 var migrations embed.FS
@@ -82,6 +82,9 @@ func dataSourceName(path string) string {
 		"synchronous(FULL)",
 		"busy_timeout(5000)",
 		"temp_store(MEMORY)",
+		// Deleted and rewritten records (session purge, media redaction)
+		// are zeroed on disk rather than left in free pages.
+		"secure_delete(1)",
 	} {
 		query.Add("_pragma", pragma)
 	}
@@ -136,11 +139,12 @@ func (store *Store) migrate(ctx context.Context) error {
 func (store *Store) verifyConfiguration(ctx context.Context) error {
 	const op = "verify_store_configuration"
 	expected := map[string]string{
-		"foreign_keys": "1",
-		"journal_mode": "wal",
-		"synchronous":  "2",
-		"busy_timeout": "5000",
-		"temp_store":   "2",
+		"foreign_keys":  "1",
+		"journal_mode":  "wal",
+		"synchronous":   "2",
+		"busy_timeout":  "5000",
+		"temp_store":    "2",
+		"secure_delete": "1",
 	}
 	for pragma, want := range expected {
 		var got string

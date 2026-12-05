@@ -27,7 +27,7 @@ type Invocation struct {
 	Args    []string
 }
 
-var commandNames = []string{"run", "status", "since", "grep", "steer", "prompt", "interrupt", "cancel", "terminate", "resume", "approvals", "approve", "deny", "wait", "result", "ls", "mark"}
+var commandNames = []string{"run", "status", "since", "grep", "steer", "prompt", "interrupt", "cancel", "terminate", "resume", "approvals", "approve", "deny", "wait", "result", "ls", "mark", "purge"}
 
 // ParseArgs accepts global flags on either side of a subcommand. Values are
 // captured in Config and never retained in the argument vector.
