@@ -24,7 +24,7 @@ type Agent interface {
 // AgentConfig holds per-invocation configuration for an agent.
 type AgentConfig struct {
 	// Model overrides the default model for this invocation
-	// (e.g., "claude-fable-5", "claude-opus-5", "claude-sonnet-5", "gpt-6-sol").
+	// (e.g., "claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol"); defaults in pkg/modelcatalog.
 	Model string
 
 	// MaxTokens limits the response length.
@@ -70,7 +70,8 @@ type AgentConfig struct {
 	Effort string
 
 	// Fast enables fast mode where supported.
-	// Claude: settings fastMode (Opus 5 / 4.8 only). Codex: priority service tier (gpt-5.5 only).
+	// Claude: settings fastMode. Codex: priority service tier. pkg/modelcatalog
+	// marks the models that support it.
 	Fast bool
 }
 

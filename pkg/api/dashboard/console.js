@@ -13,33 +13,24 @@ const consoleState = {
     reconnectTimer: null,
 };
 
-const modelProfiles = {
-    codex: {
-        models: ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'],
-        effortsByModel: {
-            'gpt-6-astra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-            'gpt-6-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-            'gpt-6-luna': ['low', 'medium', 'high', 'xhigh', 'max'],
-            'gpt-5.6-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-            'gpt-5.6-terra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-            'gpt-5.6-luna': ['low', 'medium', 'high', 'xhigh', 'max'],
-            'gpt-5.5': ['low', 'medium', 'high', 'xhigh'],
-        },
-        defaultModel: 'gpt-6-sol',
-        defaultEffort: 'high',
-    },
-    claude: {
-        models: ['claude-opus-5', 'claude-sonnet-5', 'claude-fable-5', 'claude-opus-4-8'],
-        effortsByModel: {
-            'claude-opus-5': ['low', 'medium', 'high', 'xhigh', 'max'],
-            'claude-sonnet-5': ['low', 'medium', 'high', 'xhigh', 'max'],
-            'claude-fable-5': ['low', 'medium', 'high', 'xhigh', 'max'],
-            'claude-opus-4-8': ['low', 'medium', 'high', 'xhigh', 'max'],
-        },
-        defaultModel: 'claude-opus-5',
-        defaultEffort: 'high',
-    },
-};
+// Model choices come from the daemon's catalog in /api/v1/capabilities
+// (pkg/modelcatalog), loaded by app.js once the dashboard is authenticated.
+let modelProfiles = {};
+const emptyModelProfile = {models: [], effortsByModel: {}, fastModels: [], defaultModel: '', defaultEffort: ''};
+
+function applyModelCatalog(models) {
+    modelProfiles = {};
+    for (const [agent, provider] of Object.entries(models || {})) {
+        modelProfiles[agent] = {
+            models: provider.models.map((model) => model.id),
+            effortsByModel: Object.fromEntries(provider.models.map((model) => [model.id, model.efforts])),
+            fastModels: provider.models.filter((model) => model.fast).map((model) => model.id),
+            defaultModel: provider.default_model,
+            defaultEffort: provider.default_effort,
+        };
+    }
+    updateModelControls();
+}
 
 const consoleControlPaths = {
     input: '/input',
@@ -70,7 +61,7 @@ function bindConsoleControls() {
 
 function updateModelControls() {
     const agent = document.getElementById('console-agent').value;
-    const profile = modelProfiles[agent];
+    const profile = modelProfiles[agent] || emptyModelProfile;
     replaceOptions('console-model', profile.models, profile.defaultModel);
     document.querySelectorAll('.claude-field').forEach((field) => {
         field.hidden = agent !== 'claude';
@@ -84,10 +75,10 @@ function updateModelControls() {
 
 function updateModelSpecificControls() {
     const agent = document.getElementById('console-agent').value;
-    const profile = modelProfiles[agent];
+    const profile = modelProfiles[agent] || emptyModelProfile;
     const model = document.getElementById('console-model').value;
     const previousEffort = document.getElementById('console-effort').value;
-    const efforts = profile.effortsByModel[model];
+    const efforts = profile.effortsByModel[model] || [];
     const selected = efforts.includes(previousEffort) ? previousEffort : profile.defaultEffort;
     replaceOptions('console-effort', efforts, selected);
     updateFastControl();
@@ -108,8 +99,7 @@ function updateFastControl() {
     const agent = document.getElementById('console-agent').value;
     const model = document.getElementById('console-model').value;
     const fast = document.getElementById('console-fast');
-    const supported = (agent === 'codex' && ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.5'].includes(model)) ||
-        (agent === 'claude' && (model === 'claude-opus-5' || model === 'claude-opus-4-8'));
+    const supported = (modelProfiles[agent] || emptyModelProfile).fastModels.includes(model);
     fast.disabled = !supported;
     if (!supported) fast.checked = false;
 }

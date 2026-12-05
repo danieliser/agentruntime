@@ -84,7 +84,7 @@ If not set, the sidecar looks for legacy `AGENT_BIN` / `AGENT_ARGS_JSON` and fai
 Agent-specific configuration serialized as JSON. Normally set by the daemon when materializing a session request. Contains model, session resume info, and env vars for the agent process.
 
 ```bash
-export AGENT_CONFIG='{"model":"claude-opus-4-5","max_turns":10,"env":{"DEBUG":"1"}}'
+export AGENT_CONFIG='{"model":"claude-opus-5-5","max_turns":10,"env":{"DEBUG":"1"}}'
 ```
 
 **Schema:**
@@ -162,7 +162,7 @@ Deprecated. Use `AGENT_CMD` instead. If `AGENT_CMD` is not set and `AGENT_BIN` i
 ```bash
 # Legacy (do not use)
 export AGENT_BIN="/usr/local/bin/claude"
-export AGENT_ARGS_JSON='["--model","claude-opus-4-5"]'
+export AGENT_ARGS_JSON='["--model","claude-opus-5-5"]'
 ```
 
 ### `AGENT_ARGS_JSON` (Legacy)

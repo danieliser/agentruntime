@@ -42,7 +42,7 @@ class LiveTest:
         self.env = dict(os.environ, AGENTD_URL=f"http://127.0.0.1:{self.port}",
                         AGENTD_TOKEN_FILE=str(self.data / "auth.token"),
                         AGENTCTL_CURSOR_DIR=str(self.directory / "cursors"))
-        self.model = os.environ.get("AGENTCTL_LIVE_TEST_MODEL", "claude-haiku-4-5" if provider == "claude" else "gpt-6-luna")
+        self.model = os.environ.get("AGENTCTL_LIVE_TEST_MODEL", "claude-haiku-5-5" if provider == "claude" else "gpt-6-luna")
         self.daemon = None
         self.sessions = []
         self.records = []

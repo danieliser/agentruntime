@@ -150,7 +150,7 @@ type SpawnConfig struct {
 	// control channel instead of embedding them in Cmd.
 	Prompt string
 
-	// Model overrides the agent's default model (e.g. "claude-opus-4-5").
+	// Model overrides the agent's default model (e.g. "claude-opus-5-5").
 	Model string
 
 	// Env is additional environment variables for the process.

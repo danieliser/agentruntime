@@ -18,7 +18,7 @@ class ObservabilityTest(LiveTest):
         self.work = root / 'work'
         self.data = root / 'agentd-data'
         self.env = dict(os.environ)
-        self.model = 'gpt-6-luna' if provider == 'codex' else 'claude-haiku-4-5'
+        self.model = 'gpt-6-luna' if provider == 'codex' else 'claude-haiku-5-5'
         self.sessions = []
         self.records = []
         self.commands = []

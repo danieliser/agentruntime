@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/api"
+	"github.com/danieliser/agentruntime/pkg/modelcatalog"
 )
 
 // DurableSession is the public v1 logical-session view.
@@ -177,6 +178,8 @@ type Capabilities struct {
 	EgressPolicy            EgressPolicyCapabilities       `json:"egress_policy"`
 	ResourceLimits          ResourceLimitCapabilities      `json:"resource_limits"`
 	ContainerLifecycle      ContainerLifecycleCapabilities `json:"container_lifecycle"`
+	// Models is the daemon's default model catalog per provider (AgentD 2.6.2+).
+	Models map[string]modelcatalog.Provider `json:"models,omitempty"`
 }
 
 type PluginStatus struct {

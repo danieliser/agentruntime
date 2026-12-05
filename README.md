@@ -85,7 +85,7 @@ The default target is `http://127.0.0.1:38093`; `--url` or `AGENTD_URL` override
 
 ```sh
 # Keep the Docker provider transport alive between turns.
-./agentctl run --provider claude --model claude-haiku-4-5 --cwd "$PWD" \
+./agentctl run --provider claude --model claude-haiku-5-5 --cwd "$PWD" \
   --runtime docker --keep-warm 10m --context clean \
   'Inspect the current change and summarize it'
 ```

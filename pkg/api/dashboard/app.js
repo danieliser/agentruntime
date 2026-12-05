@@ -50,6 +50,8 @@ async function initializeAuthenticatedDashboard() {
 			throw new Error(`HTTP ${response.status}`);
 		}
 		sessionStorage.setItem('agentd.dashboard.token', state.authToken);
+		const capabilities = await response.json();
+		if (typeof applyModelCatalog === 'function') applyModelCatalog(capabilities.data.models);
 		await Promise.all([fetchSessions(), fetchHistory()]);
 	} catch (error) {
 		sessionStorage.removeItem('agentd.dashboard.token');

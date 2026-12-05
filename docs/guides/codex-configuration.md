@@ -42,7 +42,7 @@ The `config_toml` field contains key-value pairs that are serialized into Codex'
   "codex": {
     "config_toml": {
       "api_key": "sk-...",
-      "model": "gpt-4o"
+      "model": "gpt-6.2-sol"
     }
   }
 }
@@ -52,7 +52,7 @@ This generates `~/.codex/config.toml`:
 
 ```toml
 api_key = "sk-..."
-model = "gpt-4o"
+model = "gpt-6.2-sol"
 
 # agentruntime defaults
 model_reasoning_effort = "high"
@@ -138,19 +138,23 @@ Set the top-level session `model` to an exact Codex model ID:
 ```json
 {
   "agent": "codex",
-  "model": "gpt-6-sol",
+  "model": "gpt-6.2-sol",
   "effort": "high"
 }
 ```
 
-AgentD passes the model and effort through to Codex. The dashboard Console offers
-`gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna`, with Sol selected by default.
-`gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna` remain available for manual
-selection. The dashboard offers Fast mode for the GPT-6 models. AgentD does not
-automatically choose a model for API requests.
+AgentD passes the model and effort through to Codex. The dashboard Console
+offers the models listed by `codex debug models` in Codex's own order:
+`gpt-6.2-sol` (the default), `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`,
+`gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` and `gpt-5.6-luna`, all with Fast mode.
+`gpt-5.6-sol` and `gpt-5.6-terra` retire on 2026-12-23 and are no longer offered;
+any exact ID still passes through. AgentD does not automatically choose a model
+for API requests.
 
-Fallback cost estimates use OpenAI's September 2026 Standard short-context
-input/output token rates for GPT-6. Provider-reported cost takes precedence;
+The list, effort levels, Fast support and reference prices live in one place,
+`pkg/modelcatalog`, and the dashboard reads them from `GET /api/v1/capabilities`
+(`data.models`). Fallback cost estimates use OpenAI's December 2026 Standard
+short-context input/output token rates. Provider-reported cost takes precedence;
 Codex subscription usage and long-context or Fast mode charges can differ from
 these estimates. See the [OpenAI model catalog](https://developers.openai.com/api/docs/models)
 and [pricing](https://developers.openai.com/api/docs/pricing).
@@ -205,7 +209,7 @@ Use a specific model and inline credentials:
     }
   },
   "agentConfig": {
-    "model": "gpt-4-turbo"
+    "model": "gpt-6.2-sol"
   }
 }
 ```

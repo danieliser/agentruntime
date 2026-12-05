@@ -96,7 +96,7 @@ func (a *ClaudeAgent) BuildCmd(prompt string, cfg AgentConfig) ([]string, error)
 		cmd = append(cmd, "--effort", cfg.Effort)
 	}
 	if !cfg.IsolateConfig && cfg.Fast {
-		// Fast mode has no CLI flag — it's a settings key (Opus 5 / 4.8 only).
+		// Fast mode has no CLI flag — it's a settings key (see pkg/modelcatalog).
 		cmd = append(cmd, "--settings", `{"fastMode":true}`)
 	}
 

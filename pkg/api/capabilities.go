@@ -11,6 +11,7 @@ import (
 	apischema "github.com/danieliser/agentruntime/pkg/api/schema"
 	"github.com/danieliser/agentruntime/pkg/durable"
 	"github.com/danieliser/agentruntime/pkg/eventstream"
+	"github.com/danieliser/agentruntime/pkg/modelcatalog"
 	"github.com/danieliser/agentruntime/pkg/observer"
 	"github.com/danieliser/agentruntime/pkg/runtime"
 	"github.com/danieliser/agentruntime/pkg/skills"
@@ -148,6 +149,8 @@ type v1Capabilities struct {
 	ResourceLimits          resourceLimitCapabilities      `json:"resource_limits"`
 	ContainerLifecycle      containerLifecycleCapabilities `json:"container_lifecycle"`
 	Skills                  skillCapabilities              `json:"skills"`
+	// Models is the default model catalog the dashboard offers per provider.
+	Models map[string]modelcatalog.Provider `json:"models"`
 }
 
 func (s *Server) handleV1Capabilities(c *gin.Context) {
@@ -292,5 +295,6 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 			MaxArchiveBytes:    skills.MaxArchiveBytes, MaxExpandedBytes: skills.MaxExpandedBytes, MaxFiles: skills.MaxFiles,
 			MaxDepth: skills.MaxDepth, MaxEntries: skills.MaxEntries,
 		},
+		Models: modelcatalog.Current(),
 	}})
 }

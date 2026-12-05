@@ -140,7 +140,7 @@ done
 info "Step 10: Config mutation (idle only)"
 RESP=$(curl -sS -X PATCH "$BASE/chats/$CHAT/config" \
     -H 'content-type: application/json' \
-    -d '{"config":{"model":"claude-sonnet-4-6"}}')
+    -d '{"config":{"model":"claude-sonnet-5-5"}}')
 if echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); assert 'error' not in d" 2>/dev/null; then
     green "Step 10: Config patched while idle"
 else
@@ -149,7 +149,7 @@ fi
 
 # Verify model was set
 MODEL=$(curl -sS "$BASE/chats/$CHAT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('config',{}).get('model',''))" 2>/dev/null)
-[ "$MODEL" = "claude-sonnet-4-6" ] && green "Step 10b: Model updated to claude-sonnet-4-6" || red "Step 10b: Expected claude-sonnet-4-6, got $MODEL"
+[ "$MODEL" = "claude-sonnet-5-5" ] && green "Step 10b: Model updated to claude-sonnet-5-5" || red "Step 10b: Expected claude-sonnet-5-5, got $MODEL"
 
 # -------------------------------------------------------------------
 info "Step 11: Config mutation blocked when running"
@@ -157,7 +157,7 @@ curl -sS "$BASE/chats/$CHAT/messages" -H 'content-type: application/json' -d '{"
 sleep 1
 RESP=$(curl -sS -X PATCH "$BASE/chats/$CHAT/config" \
     -H 'content-type: application/json' \
-    -d '{"config":{"model":"claude-opus-4-6"}}')
+    -d '{"config":{"model":"claude-opus-5-5"}}')
 if echo "$RESP" | grep -q "idle"; then
     green "Step 11: Config patch correctly blocked while running"
 else

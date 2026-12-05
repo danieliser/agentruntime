@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"net/http"
+	"regexp"
 	"testing"
 )
 
@@ -150,24 +151,40 @@ func TestEmbeddedDashboardProvidesLiveAgentConsole(t *testing.T) {
 	}
 }
 
-func TestEmbeddedDashboardOffersGPT6WithLegacyManualChoices(t *testing.T) {
+func TestEmbeddedDashboardReadsModelCatalogFromCapabilities(t *testing.T) {
 	console, err := dashboardFS.ReadFile("dashboard/console.js")
 	if err != nil {
 		t.Fatalf("read embedded dashboard console: %v", err)
 	}
+	app, err := dashboardFS.ReadFile("dashboard/app.js")
+	if err != nil {
+		t.Fatalf("read embedded dashboard app: %v", err)
+	}
 	for _, required := range [][]byte{
-		[]byte(`models: ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5']`),
-		[]byte(`'gpt-6-astra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']`),
-		[]byte(`'gpt-6-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']`),
-		[]byte(`'gpt-6-luna': ['low', 'medium', 'high', 'xhigh', 'max']`),
-		[]byte(`defaultModel: 'gpt-6-sol'`),
-		[]byte(`['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.5'].includes(model)`),
+		[]byte(`function applyModelCatalog(models)`),
+		[]byte(`provider.default_model`),
+		[]byte(`model.efforts`),
+		[]byte(`model.fast`),
 	} {
 		if !bytes.Contains(console, required) {
-			t.Fatalf("dashboard Codex model profile missing %q", required)
+			t.Fatalf("dashboard console does not build models from the catalog: missing %q", required)
+		}
+	}
+	if !bytes.Contains(app, []byte(`applyModelCatalog(capabilities.data.models)`)) {
+		t.Fatal("dashboard does not pass /api/v1/capabilities models to the console")
+	}
+	for _, name := range []string{"dashboard/console.js", "dashboard/app.js", "dashboard/index.html"} {
+		contents, err := dashboardFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match := hardcodedModelID.Find(contents); match != nil {
+			t.Fatalf("%s hardcodes model %q; the catalog lives in pkg/modelcatalog", name, match)
 		}
 	}
 }
+
+var hardcodedModelID = regexp.MustCompile(`['"](claude-(opus|sonnet|haiku|fable)-[0-9][^'"]*|gpt-[0-9][^'"]*)['"]`)
 
 func TestEmbeddedDashboardReplaysConversationForViewAndContinue(t *testing.T) {
 	console, err := dashboardFS.ReadFile("dashboard/console.js")
