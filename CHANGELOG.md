@@ -4,6 +4,36 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-05
+
+- Refresh the model catalog and keep it in one place. `pkg/modelcatalog` lists
+  the default models with their effort levels, fast-mode support and reference
+  prices; `GET /api/v1/capabilities` adds `data.models` (mirrored by the typed
+  client), the dashboard builds its model, effort and fast controls from it, and
+  cost estimates take current prices from it.
+  Claude: `claude-opus-5`, `claude-sonnet-5`, `claude-fable-5`, `claude-opus-4-8`
+  → `claude-opus-5-5` (default), `claude-fable-5-2`, `claude-sonnet-5-5`,
+  `claude-haiku-5-5`; fast mode on Opus 5.5 (Opus 4.8 fast mode was removed by
+  Anthropic on 2026-11-30).
+  Codex (from `codex debug models`): `gpt-6-astra`, `gpt-6-sol` (default),
+  `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5` →
+  `gpt-6.2-sol` (default), `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`,
+  `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-luna`, all with fast mode.
+  Exact IDs not in the list still pass through. Historical prices stay for past
+  sessions; Claude Sonnet 5 is corrected to $2/$10 and `gpt-5.6-sol` to $5/$30.
+- Authenticate Docker Claude on hosts without a Keychain (for example Linux)
+  from a long-lived token: `{dataDir}/credentials/claude-oauth-token`, written by
+  `claude setup-token`, daemon-owned and mode 0600. It is passed as
+  `CLAUDE_CODE_OAUTH_TOKEN` only when no Claude credentials file resolves and the
+  request sets no Claude auth. An unsafe or malformed file fails the launch.
+  The token never enters the request manifest, session files, docker arguments
+  or diagnostic logs; explicit-policy and restricted-local sessions never get it.
+- Delete Docker's private env file as soon as `docker run` returns. It previously
+  stayed in `$TMPDIR` after successful launches, holding granted secrets.
+- Agent images: Claude Code 2.1.281 → 2.1.337, Codex 0.162.0 → 0.174.0, base
+  `node:22-slim` → `node:26-slim`. `AGENTD_TAG_LATEST=0 docker/build.sh` builds
+  versioned tags without moving `:latest`.
+
 ## [2.6.1] - 2026-11-03
 
 - Keep cached snapshots readable during concurrent storage IO; publish replayed activity only after releasing storage operations.
