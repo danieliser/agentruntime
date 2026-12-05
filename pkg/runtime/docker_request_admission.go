@@ -24,7 +24,7 @@ func (r *DockerRuntime) CheckRequestAdmission(parent context.Context, cfg SpawnC
 	if len(candidates) == 0 {
 		return nil
 	}
-	image := resolvedDockerImage(r.cfg, cfg)
+	image := resolvedDockerImage(r.imageConfig(), cfg)
 	if image == "" {
 		return fmt.Errorf("Docker request admission has no configured image")
 	}

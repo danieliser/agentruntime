@@ -20,6 +20,7 @@ import (
 	"github.com/danieliser/agentruntime/pkg/api"
 	"github.com/danieliser/agentruntime/pkg/buildinfo"
 	"github.com/danieliser/agentruntime/pkg/chat"
+	"github.com/danieliser/agentruntime/pkg/cliupdate"
 	projectconfig "github.com/danieliser/agentruntime/pkg/config"
 	"github.com/danieliser/agentruntime/pkg/credentials"
 	"github.com/danieliser/agentruntime/pkg/durable"
@@ -66,6 +67,9 @@ func main() {
 	dockerHost := flag.String("docker-host", "", "Remote Docker daemon (e.g., ssh://deploy@host, tcp://host:2376)")
 	diagnosticLogs := flag.Bool("diagnostic-logs", true, "Write private redacted session diagnostic logs")
 	diagnosticLogRetention := flag.Duration("diagnostic-log-retention", api.DefaultDiagnosticLogRetention, "Diagnostic log retention (0 keeps indefinitely)")
+	cliAutoUpdate := flag.Bool("cli-auto-update", true, "Check for newer Claude Code and Codex CLIs and move new Docker sessions onto tested images")
+	cliPin := flag.String("cli-pin", "", "Keep the Dockerfile version for these CLIs (claude-code, codex, or all)")
+	cliUpdateInterval := flag.Duration("cli-update-interval", cliupdate.DefaultInterval, "How often to check for newer CLIs")
 	flag.Parse()
 
 	identity := buildinfo.Current()
@@ -89,6 +93,10 @@ func main() {
 	diagnosticLogConfig, err := configuredDiagnosticLogs(*diagnosticLogs, *diagnosticLogRetention)
 	if err != nil {
 		log.Fatalf("invalid diagnostic log configuration: %v", err)
+	}
+	cliUpdateOptions, err := configuredCLIUpdates(*cliAutoUpdate, *cliPin, *cliUpdateInterval)
+	if err != nil {
+		log.Fatalf("invalid CLI update configuration: %v", err)
 	}
 
 	log.Printf("agentd %s (%s) starting", identity.Version, identity.Commit)
@@ -228,6 +236,10 @@ func main() {
 		log.Println("credential sync enabled (Claude: 30s, Codex: 12h)")
 	}
 
+	cliCtx, cliCancel := context.WithCancel(context.Background())
+	defer cliCancel()
+	cliUpdater := startCLIUpdates(cliCtx, runtimeMap, *dockerHost, *dataDir, durableStore, cliUpdateOptions)
+
 	// Initialize agent registry.
 	agents := agent.DefaultRegistry()
 
@@ -247,6 +259,7 @@ func main() {
 		DurableStore:    durableStore,
 		EventBroker:     eventBroker,
 		ObserverService: traceObservers,
+		CLIUpdates:      cliUpdateStatus(cliUpdater),
 	})
 	srv.RestoreRecoveredSessions(recoveredSessions, recoveredRuntimes...)
 	if err := durableStore.CheckIntegrity(context.Background()); err != nil {

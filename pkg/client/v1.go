@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/api"
+	"github.com/danieliser/agentruntime/pkg/cliupdate"
 	"github.com/danieliser/agentruntime/pkg/modelcatalog"
 )
 
@@ -180,6 +181,8 @@ type Capabilities struct {
 	ContainerLifecycle      ContainerLifecycleCapabilities `json:"container_lifecycle"`
 	// Models is the daemon's default model catalog per provider (AgentD 2.6.2+).
 	Models map[string]modelcatalog.Provider `json:"models,omitempty"`
+	// CLIUpdates reports Docker image CLI versions, auto-update and pins.
+	CLIUpdates *cliupdate.Status `json:"cli_updates,omitempty"`
 }
 
 type PluginStatus struct {

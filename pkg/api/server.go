@@ -17,6 +17,7 @@ import (
 
 	"github.com/danieliser/agentruntime/pkg/agent"
 	"github.com/danieliser/agentruntime/pkg/chat"
+	"github.com/danieliser/agentruntime/pkg/cliupdate"
 	"github.com/danieliser/agentruntime/pkg/durable"
 	"github.com/danieliser/agentruntime/pkg/eventstream"
 	"github.com/danieliser/agentruntime/pkg/observer"
@@ -43,6 +44,7 @@ type Server struct {
 	eventBroker            *eventstream.Broker
 	activityTracker        eventstream.ActivityTracker
 	observers              ObserverService
+	cliUpdates             CLIUpdateStatus
 	srv                    *http.Server
 	sessionLocks           sessionLocks
 	turnCloseWait          time.Duration // bound for a prompt waiting on an exiting turn (default 15s)
@@ -144,6 +146,9 @@ type ServerConfig struct {
 	// ObserverService exposes independently supervised immutable-event plugins.
 	ObserverService ObserverService
 
+	// CLIUpdates reports the Docker image CLI auto-updater. Optional.
+	CLIUpdates CLIUpdateStatus
+
 	// RuntimeProbeInterval controls passive runtime readiness refreshes.
 	// Zero uses the production default.
 	RuntimeProbeInterval time.Duration
@@ -164,6 +169,11 @@ type DiagnosticLogConfig struct {
 }
 
 const DefaultDiagnosticLogRetention = 7 * 24 * time.Hour
+
+// CLIUpdateStatus reports provider CLI versions and auto-update state.
+type CLIUpdateStatus interface {
+	Status() cliupdate.Status
+}
 
 type ObserverService interface {
 	Status() []observer.PluginStatus
@@ -253,6 +263,7 @@ func NewServer(sessions *session.Manager, rt runtime.Runtime, agents *agent.Regi
 		s.durableStore = cfgs[0].DurableStore
 		s.eventBroker = cfgs[0].EventBroker
 		s.observers = cfgs[0].ObserverService
+		s.cliUpdates = cfgs[0].CLIUpdates
 	}
 	s.readiness = newRuntimeReadinessMonitor(runtimes, configuredRuntimeReadiness(cfgs...))
 

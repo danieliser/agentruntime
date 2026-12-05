@@ -50,6 +50,36 @@ Remote Docker daemon address. Supports `ssh://` and `tcp://` schemes. When set v
 
 **Note:** This is distinct from running agentd itself over SSH. The daemon runs locally but dispatches docker commands to the specified host.
 
+### `AGENTD_CLI_AUTO_UPDATE`
+
+**Type:** boolean
+**Default:** `true`
+**Context:** daemon startup
+**Flag override:** `--cli-auto-update` (the variable wins when set)
+
+Checks the npm registry for newer Claude Code and Codex releases and moves new
+Docker sessions onto smoke-tested overlay images. `false` keeps the Dockerfile
+versions.
+
+### `AGENTD_CLI_PIN`
+
+**Type:** comma-separated list: `claude-code` (alias `claude`), `codex`, `cursor`, `all`, or `none`
+**Default:** empty (nothing pinned)
+**Context:** daemon startup
+**Flag override:** `--cli-pin` (a non-empty variable wins; an empty one is ignored)
+
+Pinned CLIs keep their Dockerfile version. `all` turns auto-update off; `none`
+clears a pin set by the flag.
+
+### `AGENTD_CLI_UPDATE_INTERVAL`
+
+**Type:** Go duration
+**Default:** `6h` (minimum `5m`)
+**Context:** daemon startup
+**Flag override:** `--cli-update-interval`
+
+How often the daemon checks for newer CLIs.
+
 ## Sidecar (`agentruntime-sidecar`)
 
 Variables that control sidecar startup and agent backend behavior inside the container.

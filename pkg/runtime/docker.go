@@ -63,6 +63,10 @@ type DockerRuntime struct {
 	cfg            DockerConfig
 	materializer   dockerMaterializer
 	networkManager *NetworkManager
+	// imagesMu guards the provider image fields of cfg, which the CLI updater
+	// swaps while the daemon runs. baseImages keeps the release images.
+	imagesMu   sync.RWMutex
+	baseImages map[string]string
 }
 
 // NewDockerRuntime creates a new Docker runtime with the given configuration.
@@ -74,7 +78,8 @@ func NewDockerRuntime(cfg DockerConfig) *DockerRuntime {
 		cfg.ProxyImage = defaultDockerProxyImage
 	}
 	return &DockerRuntime{
-		cfg: cfg,
+		cfg:        cfg,
+		baseImages: providerImagesOf(cfg),
 		materializer: dockerMaterializerFunc(func(req *apischema.SessionRequest, sessionID string) (*materialize.Result, error) {
 			return materialize.Materialize(req, sessionID, cfg.DataDir)
 		}),
@@ -174,7 +179,8 @@ func (r *DockerRuntime) CheckAdmissionReport(ctx context.Context) (AdmissionRepo
 }
 
 func (r *DockerRuntime) configuredImages() []string {
-	candidates := []string{r.cfg.Image, r.cfg.CodexImage, r.cfg.ClaudeImage, r.cfg.ProxyImage}
+	current := r.imageConfig()
+	candidates := []string{current.Image, current.CodexImage, current.ClaudeImage, current.ProxyImage}
 	seen := make(map[string]struct{}, len(candidates))
 	images := make([]string, 0, len(candidates))
 	for _, image := range candidates {
@@ -406,7 +412,7 @@ func (r *DockerRuntime) portableProviderImage(agent string) (string, error) {
 	if agent != "codex" && agent != "claude" {
 		return "", fmt.Errorf("portable provider state does not support agent %q", agent)
 	}
-	image := resolvedDockerImage(r.cfg, SpawnConfig{Request: &apischema.SessionRequest{Agent: agent}})
+	image := resolvedDockerImage(r.imageConfig(), SpawnConfig{Request: &apischema.SessionRequest{Agent: agent}})
 	if image == "" {
 		return "", fmt.Errorf("portable provider state has no configured image for agent %q", agent)
 	}
@@ -462,7 +468,7 @@ func (r *DockerRuntime) Spawn(ctx context.Context, cfg SpawnConfig) (ProcessHand
 		if err := r.manager().EnsurePolicyProxy(policyCtx, policyNetwork); err != nil {
 			return nil, &SpawnError{Reason: "policy proxy", Err: &EgressError{Code: EgressPreflightFailed, Stage: "policy proxy unavailable", Err: err}}
 		}
-		if err := r.manager().preflightPolicyEgress(policyCtx, policyNetwork, resolvedDockerImage(r.cfg, cfg)); err != nil {
+		if err := r.manager().preflightPolicyEgress(policyCtx, policyNetwork, resolvedDockerImage(r.imageConfig(), cfg)); err != nil {
 			return nil, &SpawnError{Reason: "egress preflight", Err: err}
 		}
 	} else {
@@ -474,7 +480,7 @@ func (r *DockerRuntime) Spawn(ctx context.Context, cfg SpawnConfig) (ProcessHand
 		}
 	}
 	if cfg.Generation > 0 {
-		cfg.ImageReference = resolvedDockerImage(r.cfg, cfg)
+		cfg.ImageReference = resolvedDockerImage(r.imageConfig(), cfg)
 		imageDigest, err := r.imageReferenceDigest(ctx, cfg.ImageReference)
 		if err != nil {
 			return nil, &SpawnError{Reason: "image digest", Err: err}
@@ -688,7 +694,7 @@ func (r *DockerRuntime) initVolumePermissions(ctx context.Context, image string,
 
 func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 	req := cfg.Request
-	image := resolvedDockerImage(r.cfg, cfg)
+	image := resolvedDockerImage(r.imageConfig(), cfg)
 	if image == "" {
 		return nil, fmt.Errorf("no container image configured")
 	}

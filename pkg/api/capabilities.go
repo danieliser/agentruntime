@@ -9,6 +9,7 @@ import (
 
 	"github.com/danieliser/agentruntime/pkg/agent"
 	apischema "github.com/danieliser/agentruntime/pkg/api/schema"
+	"github.com/danieliser/agentruntime/pkg/cliupdate"
 	"github.com/danieliser/agentruntime/pkg/durable"
 	"github.com/danieliser/agentruntime/pkg/eventstream"
 	"github.com/danieliser/agentruntime/pkg/modelcatalog"
@@ -151,6 +152,8 @@ type v1Capabilities struct {
 	Skills                  skillCapabilities              `json:"skills"`
 	// Models is the default model catalog the dashboard offers per provider.
 	Models map[string]modelcatalog.Provider `json:"models"`
+	// CLIUpdates reports Docker image CLI versions, auto-update and pins.
+	CLIUpdates *cliupdate.Status `json:"cli_updates,omitempty"`
 }
 
 func (s *Server) handleV1Capabilities(c *gin.Context) {
@@ -295,6 +298,15 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 			MaxArchiveBytes:    skills.MaxArchiveBytes, MaxExpandedBytes: skills.MaxExpandedBytes, MaxFiles: skills.MaxFiles,
 			MaxDepth: skills.MaxDepth, MaxEntries: skills.MaxEntries,
 		},
-		Models: modelcatalog.Current(),
+		Models:     modelcatalog.Current(),
+		CLIUpdates: s.cliUpdateStatus(),
 	}})
+}
+
+func (s *Server) cliUpdateStatus() *cliupdate.Status {
+	if s.cliUpdates == nil {
+		return nil
+	}
+	status := s.cliUpdates.Status()
+	return &status
 }

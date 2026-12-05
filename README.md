@@ -724,6 +724,40 @@ A retention of `0` keeps diagnostic files indefinitely. Disabling diagnostics
 creates no session log directory or file. The durable event ledger, results,
 receipts, and replay contract are unaffected.
 
+### Provider CLI auto-update
+
+Docker sessions run Claude Code and Codex from AgentD's agent images. By
+default the daemon checks the npm registry every 6 hours (first check one
+minute after startup). When a newer CLI is out, it builds an overlay on the
+release image, tagged with the CLI versions it carries
+(`agentruntime-agent-claude:2.6.3-cc2.1.340`,
+`agentruntime-agent:2.6.3-cc2.1.340-cx0.175.0`), runs `claude --version` /
+`codex --version` in it without a network, and only then starts new sessions
+from it. Running sessions are never moved or interrupted. An overlay that no
+container or unfinished session has used for an hour after it was replaced is
+pruned; only overlays built on this daemon's image repositories are touched. If
+the registry, the build or the smoke test fails for a provider, that provider's
+sessions stay on their current image and the failure is reported; the other
+providers still update. Prereleases are never installed automatically.
+
+Pins keep the Dockerfile versions:
+
+```sh
+agentd --cli-pin=all                 # or --cli-auto-update=false: no checks, no builds
+agentd --cli-pin=claude-code         # keep Claude Code, update Codex
+agentd --cli-update-interval=12h
+AGENTD_CLI_PIN=codex AGENTD_CLI_UPDATE_INTERVAL=24h agentd
+```
+
+`GET /api/v1/capabilities` reports it under `data.cli_updates`: `auto_update`,
+`pinned`, `interval`, `last_check_at`, `next_check_at`, `last_result`
+(`never`, `disabled`, `current`, `updated`, `partial` or `failed`), `last_error`, the
+`images` new sessions use, and per CLI `in_use`, `release` and `latest`
+versions. Updates, failures and prunes are written to the daemon log and to
+`{dataDir}/cli-updates.jsonl`. Building needs registry access from Docker and,
+on Linux, a daemon user in the `docker` group, as for running sessions. Cursor
+is listed as unsupported: AgentD has no Cursor provider.
+
 Prove that the installed artifact is the exact release under qualification:
 
 ```sh
