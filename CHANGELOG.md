@@ -4,6 +4,55 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.4] - 2026-12-05
+
+- Media redaction, on by default (`--redact-media`, env `AGENTD_REDACT_MEDIA`).
+  AgentD no longer stores image, audio, video or PDF payloads in either
+  direction. Claude `image`/`document` blocks with a base64 `source` (including
+  inside `tool_result`), `base64` fields, `data:` URLs (Codex `input_image`
+  and others) and long base64 runs that decode to media are replaced by a
+  marker that keeps the block type, media type, byte length and sha256, for
+  example `"source":{"type":"agentd_redacted","media_type":"image/png",
+  "byte_length":48213,"sha256":"sha256:…"}` or the string
+  `agentd-redacted:image/png;bytes=48213;sha256=…`. This covers durable events
+  (raw, payload, control and terminal records), the activity/replay views built
+  from them, observer plugins and diagnostic NDJSON logs. Live subscribers
+  still receive each record exactly as the provider produced it; only what is
+  stored changes. Records without media are stored byte for byte as before.
+- Provider transcripts: AgentD-managed provider homes
+  (`{dataDir}/claude-sessions/<id>`, `{dataDir}/codex-sessions/<id>`) are
+  redacted in place when each provider process exits, before the session is
+  marked complete, through directory-relative calls that never follow a
+  symlink the agent may have planted; ownership and hard links are kept;
+  media blocks become provider-valid text placeholders so
+  continuation and resume still work, and stored media files (for example
+  image caches) are deleted. Docker sessions already remove these directories
+  at the end of the container. Portable resume bundles are redacted on copy-out.
+- Session purge. `DELETE /api/v1/sessions/{id}` (`?dry_run=true`,
+  `?reclaim=false`) and `POST /api/v1/sessions/purge` (`{"ids":[…]}` or
+  `{"before":"RFC3339"}`, plus `dry_run` and `reclaim`) remove every stored
+  trace of terminal sessions: durable events, generations, receipts and the
+  session row, diagnostic logs, provider homes, observer checkpoints, portable
+  resume bundles, AgentD-labeled containers and the session's AgentD-labeled
+  persist volume. Live sessions, sessions a named chat references and ancestors
+  of a resumed session that is not purged with them are refused (409 for the
+  single form, `conflict` per session in bulk); a session whose runtime is not
+  configured is kept and reported `failed`. Paths come from AgentD's own
+  records, never from the request. `before` also sweeps
+  orphaned logs and provider homes with no durable record. Afterwards the
+  database is vacuumed when idle (otherwise incremental vacuum and a WAL
+  truncate); `secure_delete` is now on, so freed pages are zeroed. Both routes
+  require the bearer token. `agentctl purge ID... | --before TIME
+  [--dry-run] [--no-reclaim]` drives the bulk route.
+- `agentd -redact-existing-media [-data-dir DIR]` rewrites data stored before
+  2.6.4 into marker form (database, logs, provider homes, resume bundles),
+  vacuums the database and prints a JSON report. It refuses to run while any
+  agentd uses the data directory. `backups/` snapshots and Docker persist
+  volumes are listed, not changed: purge or delete them.
+- Durable store schema v5: events and receipts stay append-only; purge and the
+  media rewrite are allowed only inside a single transaction that authorizes
+  one session. The daemon holds a shared lock on `{dataDir}/agentd.lock`.
+
 ## [2.6.3] - 2026-12-05
 
 - Keep the provider CLIs in the Docker images current. Every 6 hours (from one
