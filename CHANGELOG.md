@@ -4,6 +4,39 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.3] - 2026-12-05
+
+- Keep the provider CLIs in the Docker images current. Every 6 hours (from one
+  minute after startup) AgentD reads the npm `latest` versions of
+  `@anthropic-ai/claude-code` and `@openai/codex`. When one is newer than the
+  Dockerfile pin, it builds an overlay on the release image with the newer CLI,
+  tagged with the versions it carries (for example
+  `agentruntime-agent-claude:2.6.3-cc2.1.340`), runs each CLI's `--version` in
+  the new image with no network, and only then points new sessions at it.
+  Running sessions keep the image they started on. Builds use a candidate tag
+  that is promoted only after the smoke test, so a failed attempt never touches
+  an image in use. Overlays built on this daemon's image repositories are
+  pruned once no container or unfinished session has used them for an hour
+  after they were replaced. A failed registry check, build or smoke test keeps
+  that provider on its current image and is reported (`partial` when other
+  providers updated). Prereleases are never installed automatically.
+  Overlays keep the release image's version stamp, so release admission still
+  applies, and they are re-applied after a restart only if they were built on
+  the current release image.
+- Pin to turn it off: `--cli-auto-update=false` or `--cli-pin=all` for every
+  CLI, `--cli-pin=claude-code` (or `codex`) for one. `AGENTD_CLI_AUTO_UPDATE`,
+  `AGENTD_CLI_PIN` (`none` clears a flag pin) and `AGENTD_CLI_UPDATE_INTERVAL`
+  override the flags when set;
+  `--cli-update-interval` sets the interval (default `6h`, minimum `5m`). Pinned
+  CLIs use the Dockerfile versions.
+- `GET /api/v1/capabilities` adds `data.cli_updates`: auto-update and pinned
+  state, interval, last and next check, last result and error, the image each
+  provider uses, and per CLI the version in use, the release pin and the latest
+  release. Each update, failure and prune is logged and appended to
+  `{dataDir}/cli-updates.jsonl`; state is kept in `{dataDir}/cli-updates.json`.
+- Cursor: AgentD has no Cursor provider, so there is nothing to update. The CLI
+  registry lists it as unsupported, ready for a provider to be added.
+
 ## [2.6.2] - 2026-12-05
 
 - Refresh the model catalog and keep it in one place. `pkg/modelcatalog` lists
