@@ -4,7 +4,22 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"github.com/danieliser/agentruntime/pkg/credentials"
 )
+
+// sessionDiagnosticRedactions adds daemon-supplied provider secrets, which are
+// never part of the request, to the request-owned redactions.
+func (s *Server) sessionDiagnosticRedactions(request SessionRequest) []string {
+	values := diagnosticRedactions(request)
+	token, err := credentials.ReadClaudeOAuthToken(s.dataDir)
+	if err != nil || token == "" {
+		return values
+	}
+	values = append(values, token)
+	sort.Strings(values)
+	return values
+}
 
 // diagnosticRedactions returns request-owned values that must never appear in
 // the best-effort diagnostic mirror. It does not affect canonical events,

@@ -118,6 +118,19 @@ Supports `~` and environment variable expansion (e.g., `$HOME`, `$CLAUDE_HOME`).
 
 3. **Host `~/.claude/credentials.json`**
 
+4. **Long-lived token** (Linux / headless Docker hosts without a Keychain):
+   `{daemon-data-dir}/credentials/claude-oauth-token`, holding the token printed by
+   `claude setup-token`. Docker Claude sessions get it as `CLAUDE_CODE_OAUTH_TOKEN`
+   only when sources 1–3 found nothing and the request sets no
+   `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`.
+   The file must be a regular file (not a symlink) owned by the daemon user with
+   mode `0600`; any other file fails Claude Docker launches with
+   `Claude OAuth token file refused`. The value reaches the container only through
+   Docker's private env file, which is deleted once `docker run` returns. It is never
+   written to the session directory, the request manifest, events or receipts, and
+   diagnostic logs redact it. Restricted-local and explicit-execution-policy
+   sessions never receive it.
+
 If no credentials are found, Claude will attempt to authenticate interactively.
 
 **Example:**
@@ -362,7 +375,7 @@ Fully customized environment with explicit credentials:
 
 The sidecar accepts additional configuration via the `AGENT_CONFIG` environment variable:
 
-- `model` — Override the Claude model (e.g., `"claude-opus-4-5"`)
+- `model` — Override the Claude model (e.g., `"claude-opus-5-5"`)
 - `max_turns` — Also accepted here; merged with the ClaudeConfig field
 - `allowed_tools` — Also accepted here; merged with the ClaudeConfig field
 - `effort` — Set reasoning effort (`"low"`, `"medium"`, `"high"`)

@@ -24,6 +24,11 @@ type Result struct {
 	SessionDir string
 	Mounts     []apischema.Mount
 	CleanupFn  func()
+	// ProviderEnv is launch-only provider environment the daemon supplies, such
+	// as its long-lived Claude OAuth token. It is never written to the session
+	// directory, the request, or the durable manifest; runtimes pass it only to
+	// the provider process and must redact it from diagnostics.
+	ProviderEnv map[string]string
 }
 
 // Materialize writes agent config files into an agent home directory and returns mounts.
@@ -58,12 +63,13 @@ func Materialize(req *apischema.SessionRequest, sessionID, dataDir string) (*Res
 		if req.Claude == nil {
 			req.Claude = &apischema.ClaudeConfig{}
 		}
-		sessionDir, err := materializeClaude(tmpDir, dataDir, sessionID, req, &result.Mounts)
+		sessionDir, providerEnv, err := materializeClaude(tmpDir, dataDir, sessionID, req, &result.Mounts)
 		if err != nil {
 			cleanup()
 			return nil, err
 		}
 		result.SessionDir = sessionDir
+		result.ProviderEnv = providerEnv
 		if req.Agent == "claude" {
 			skillSessionDir = sessionDir
 			providerRoot = "/home/agent/.claude"
@@ -119,10 +125,14 @@ func Materialize(req *apischema.SessionRequest, sessionID, dataDir string) (*Res
 	return result, nil
 }
 
-func materializeClaude(tmpDir, dataDir, sessionID string, req *apischema.SessionRequest, mounts *[]apischema.Mount) (string, error) {
-	claudeDir, err := claudeMountSource(tmpDir, dataDir, sessionID, req)
+func materializeClaude(tmpDir, dataDir, sessionID string, req *apischema.SessionRequest, mounts *[]apischema.Mount) (string, map[string]string, error) {
+	claudeDir, credentialsResolved, err := claudeMountSource(tmpDir, dataDir, sessionID, req)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	providerEnv, err := claudeLaunchEnv(req, dataDir, credentialsResolved)
+	if err != nil {
+		return "", nil, err
 	}
 
 	// Parse auto_discover configuration
@@ -174,11 +184,11 @@ func materializeClaude(tmpDir, dataDir, sessionID string, req *apischema.Session
 		settings["skipDangerousModePermissionPrompt"] = true
 	}
 	if err := writeJSONFile(filepath.Join(claudeDir, "settings.json"), settings); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	if err := writeTextFile(filepath.Join(claudeDir, "CLAUDE.md"), claudeMD); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	// Merge MCP JSON: discovered as base, explicit wins
@@ -194,10 +204,10 @@ func materializeClaude(tmpDir, dataDir, sessionID string, req *apischema.Session
 
 	mcpJSON, err := buildClaudeMCPJSON(mcpJSONBase, req)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := writeJSONFile(filepath.Join(claudeDir, ".mcp.json"), mcpJSON); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	// Write a .claude.json that pre-trusts /workspace so Claude skips the
@@ -245,7 +255,7 @@ func materializeClaude(tmpDir, dataDir, sessionID string, req *apischema.Session
 	if req.Claude.MemoryPath != "" {
 		hostPath, err := expandPath(req.Claude.MemoryPath)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		hash := sha256.Sum256([]byte(hostPath))
 		*mounts = append(*mounts, apischema.Mount{
@@ -256,11 +266,11 @@ func materializeClaude(tmpDir, dataDir, sessionID string, req *apischema.Session
 	}
 	if req.ExecutionPolicy != nil || restrictedLocal(req) {
 		if err := hardenMaterializedTree(claudeDir); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 
-	return claudeDir, nil
+	return claudeDir, providerEnv, nil
 }
 
 func materializeCodex(tmpDir, dataDir, sessionID string, req *apischema.SessionRequest, mounts *[]apischema.Mount) (string, error) {
@@ -391,13 +401,13 @@ func hardenMaterializedTree(root string) error {
 	})
 }
 
-func claudeMountSource(tmpDir, dataDir, sessionID string, req *apischema.SessionRequest) (string, error) {
+func claudeMountSource(tmpDir, dataDir, sessionID string, req *apischema.SessionRequest) (string, bool, error) {
 	if dataDir == "" {
 		claudeDir := filepath.Join(tmpDir, ".claude")
 		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-			return "", err
+			return "", false, err
 		}
-		return claudeDir, nil
+		return claudeDir, false, nil
 	}
 
 	restricted := req.ExecutionPolicy != nil
@@ -405,7 +415,7 @@ func claudeMountSource(tmpDir, dataDir, sessionID string, req *apischema.Session
 	if req.Claude.CredentialsPath != "" {
 		expanded, err := expandPath(req.Claude.CredentialsPath)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		credentialsPath = expanded
 	}
@@ -436,10 +446,11 @@ func claudeMountSource(tmpDir, dataDir, sessionID string, req *apischema.Session
 
 	if credentialsPath != "" {
 		if err := credentials.ValidateClaudeCredentialsFile(credentialsPath); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	return agentsessions.InitClaudeSessionDir(dataDir, sessionID, claudeProjectPath(), credentialsPath)
+	claudeDir, err := agentsessions.InitClaudeSessionDir(dataDir, sessionID, claudeProjectPath(), credentialsPath)
+	return claudeDir, credentialsPath != "", err
 }
 
 func codexMountSource(tmpDir, dataDir, sessionID string, restricted bool) (string, error) {

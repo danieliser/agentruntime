@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/agent"
+	"github.com/danieliser/agentruntime/pkg/credentials"
 	durablesqlite "github.com/danieliser/agentruntime/pkg/durable/sqlite"
 	"github.com/danieliser/agentruntime/pkg/eventstream"
 	"github.com/danieliser/agentruntime/pkg/runtime"
@@ -117,5 +118,25 @@ func TestServerDiagnosticLogPolicySupportsDisableAndRetention(t *testing.T) {
 	}
 	if info, err := os.Stat(retained); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("retained diagnostic mode=%v err=%v", info, err)
+	}
+}
+
+func TestSessionDiagnosticRedactionsIncludeDaemonClaudeOAuthToken(t *testing.T) {
+	dataDir := t.TempDir()
+	path := credentials.ClaudeOAuthTokenPath(dataDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("daemon-oauth-sentinel\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{dataDir: dataDir}
+	values := server.sessionDiagnosticRedactions(SessionRequest{Agent: "claude", Prompt: "hello"})
+	if !slices.Contains(values, "daemon-oauth-sentinel") || !slices.Contains(values, "hello") {
+		t.Fatalf("session redactions = %v, want daemon token and prompt", values)
+	}
+	empty := (&Server{dataDir: t.TempDir()}).sessionDiagnosticRedactions(SessionRequest{Prompt: "hello"})
+	if !slices.Equal(empty, diagnosticRedactions(SessionRequest{Prompt: "hello"})) {
+		t.Fatalf("absent token changed redactions: %v", empty)
 	}
 }

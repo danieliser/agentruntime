@@ -253,7 +253,7 @@ func (s *Server) resumeSessionLocked(ctx context.Context, sessionID, idempotency
 	var active activeNativeSessionRef
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, provider, generation.Number, previous.ProviderID, request.Prompt,
-		diagnosticRedactions(request), !request.Interactive && !containerLease.Maintain, false, nativePolicy(request), request.StructuredOutput, s.eventBroker,
+		s.sessionDiagnosticRedactions(request), !request.Interactive && !containerLease.Maintain, false, nativePolicy(request), request.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
 			if current == nil {

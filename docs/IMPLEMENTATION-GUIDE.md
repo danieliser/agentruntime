@@ -794,7 +794,7 @@ This starts `credentials.NewSync(dataDir).Watch(ctx, 30*time.Second)`, which:
 | Platform | Extractor | Mechanism |
 |----------|-----------|-----------|
 | macOS | `keychainExtractor` | `security find-generic-password -s "Claude Code-credentials" -w` |
-| Linux | `fileExtractor` | Manual file placement (no system credential store integration) |
+| Linux | `linuxExtractor` | `secret-tool lookup` when available, else a manually placed `claude-credentials.json`. Hosts with neither (a headless Docker host) use a long-lived token from `claude setup-token` in `{dataDir}/credentials/claude-oauth-token` (mode 0600, daemon-owned), passed to Docker Claude as `CLAUDE_CODE_OAUTH_TOKEN` only when no credentials file resolves |
 | Others | `fileExtractor` | Manual file placement |
 
 **Cache file**: `{dataDir}/credentials/claude-credentials.json` (mode 0600).
@@ -842,6 +842,10 @@ Creates `{dataDir}/claude-sessions/{sessionID}/` with:
 **Credential auto-discovery** (when `CredentialsPath` is empty):
 1. Check `{dataDir}/credentials/claude-credentials.json` (credential sync cache).
 2. Check `~/.claude/.credentials.json` or `~/.claude/credentials.json` on the host.
+3. If neither exists, read `{dataDir}/credentials/claude-oauth-token` and return it
+   in `Result.ProviderEnv` as `CLAUDE_CODE_OAUTH_TOKEN` (launch-only; never written
+   to the session dir). Caller-supplied `CLAUDE_CODE_OAUTH_TOKEN`,
+   `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` wins.
 
 #### Codex Materialization
 

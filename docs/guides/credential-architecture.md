@@ -45,6 +45,25 @@ file, systemd unit). The stripping happens at the runtime layer, not the API lay
    directory, which is mounted at `/home/agent/.claude/` in the container (or used
    directly in local mode via `XDG_CONFIG_HOME`).
 
+4. **Linux / headless Docker hosts (no Keychain)**: run `claude setup-token` once,
+   then store the printed token for the daemon user:
+
+   ```sh
+   install -d -m 700 "$DATA_DIR/credentials"
+   install -m 600 /dev/null "$DATA_DIR/credentials/claude-oauth-token"
+   $EDITOR "$DATA_DIR/credentials/claude-oauth-token"   # paste the token
+   ```
+
+   When no credentials file from steps 1–2 exists, Docker Claude sessions receive
+   it as `CLAUDE_CODE_OAUTH_TOKEN`.
+   The file must be a regular file (not a symlink) owned by the daemon user with
+   mode `0600`; any other file fails Claude Docker launches with
+   `Claude OAuth token file refused`. The value reaches the container only through
+   Docker's private env file, which is deleted once `docker run` returns. It is never
+   written to the session directory, the request manifest, events or receipts, and
+   diagnostic logs redact it. Restricted-local and explicit-execution-policy
+   sessions never receive it.
+
 ### Codex
 
 1. **Auth discovery**: The materializer looks for Codex OAuth auth.json in:

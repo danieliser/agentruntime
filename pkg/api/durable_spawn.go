@@ -247,7 +247,7 @@ func (s *Server) spawnDurableSession(ctx context.Context, req SessionRequest) (*
 	s.progress.publish(stored.ID, "provider.bootstrap", "initializing provider-native transport", false)
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, nativeprotocol.Provider(req.Agent), generation.Number, providerID,
-		req.Prompt, diagnosticRedactions(req), !req.Interactive && !containerLease.Maintain, false, nativePolicy(req), req.StructuredOutput, s.eventBroker,
+		req.Prompt, s.sessionDiagnosticRedactions(req), !req.Interactive && !containerLease.Maintain, false, nativePolicy(req), req.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
 			if current == nil {

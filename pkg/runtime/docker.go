@@ -113,6 +113,15 @@ func (f dockerMaterializerFunc) Materialize(req *apischema.SessionRequest, sessi
 type dockerRunSpec struct {
 	args    []string
 	cleanup func()
+	// envFile holds provider secrets for docker run only. Docker copies it into
+	// the container config, so Spawn removes it as soon as docker run returns.
+	envFile string
+}
+
+func (spec *dockerRunSpec) removeEnvFile() {
+	if spec != nil && spec.envFile != "" {
+		_ = os.Remove(spec.envFile)
+	}
 }
 
 type DockerImageStamp struct {
@@ -483,7 +492,9 @@ func (r *DockerRuntime) Spawn(ctx context.Context, cfg SpawnConfig) (ProcessHand
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	runErr := cmd.Run()
+	spec.removeEnvFile()
+	if err := runErr; err != nil {
 		if spec.cleanup != nil {
 			spec.cleanup()
 		}
@@ -710,6 +721,7 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 	}
 
 	var volumeName string
+	var providerEnv map[string]string
 	if req != nil && (req.Agent == "claude" || req.Agent == "codex" || req.Claude != nil || req.Codex != nil) {
 		result, err := r.materializer.Materialize(req, cfg.SessionID)
 		if err != nil {
@@ -721,6 +733,7 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 		}
 		cleanups = append(cleanups, result.CleanupFn)
 		mounts = append(mounts, result.Mounts...)
+		providerEnv = result.ProviderEnv
 
 		// Validate materialized mounts (skip volume mounts)
 		for _, mount := range result.Mounts {
@@ -809,6 +822,12 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 	envValues := make(map[string]string, len(requestEnv(cfg))+8)
 	for key, value := range requestEnv(cfg) {
 		envValues[key] = value
+	}
+	// Daemon-supplied provider auth is added only where the caller set none.
+	for key, value := range providerEnv {
+		if _, callerSet := envValues[key]; !callerSet {
+			envValues[key] = value
+		}
 	}
 	restricted := req != nil && req.ExecutionPolicy != nil
 	egressGrant := PolicyNetworkRequired(req)
@@ -934,6 +953,7 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 	return &dockerRunSpec{
 		args:    args,
 		cleanup: cleanup,
+		envFile: envFile,
 	}, nil
 }
 

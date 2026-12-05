@@ -425,7 +425,7 @@ func (s *Server) restoreDurableNativeSession(sess *session.Session, info runtime
 	var active activeNativeSessionRef
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, provider, generation.Number, generation.ProviderID,
-		"", diagnosticRedactions(manifest), !manifest.Interactive && !containerLease.Maintain,
+		"", s.sessionDiagnosticRedactions(manifest), !manifest.Interactive && !containerLease.Maintain,
 		true, nativePolicy(manifest), manifest.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
