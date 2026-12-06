@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -70,24 +71,7 @@ func (s *Server) handleV1ListFiles(c *gin.Context) {
 		return
 	}
 	defer root.Close()
-	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.Type().IsRegular() {
-			info, err := entry.Info()
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil // The producing session may still be writing.
-			}
-			if err != nil {
-				return err
-			}
-			if info.Mode().IsRegular() && singlyLinked(info) {
-				files = append(files, schema.SessionFile{Path: name, ByteLength: info.Size()})
-			}
-		}
-		return nil
-	})
+	files, err = listOutputFiles(root)
 	if err != nil {
 		writeSessionFileError(c, err)
 		return
@@ -95,9 +79,72 @@ func (s *Server) handleV1ListFiles(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"api_version": "v1", "data": files})
 }
 
+// Go 1.24.2 can lose the parent prefix when DirEntry.Info follows
+// OpenRoot. Read names only and resolve metadata through the open root.
+func listOutputFiles(root *os.Root) ([]schema.SessionFile, error) {
+	files := []schema.SessionFile{}
+	dirs := []string{"."}
+	for len(dirs) > 0 {
+		dir := dirs[len(dirs)-1]
+		dirs = dirs[:len(dirs)-1]
+		names, err := outputDirNames(root, filepath.FromSlash(dir))
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			name = path.Join(dir, name)
+			if !validOutputPath(name) {
+				continue
+			}
+			info, err := root.Lstat(filepath.FromSlash(name))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // The producing session may still be writing.
+			}
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case info.IsDir():
+				dirs = append(dirs, name)
+			case info.Mode().IsRegular() && singlyLinked(info):
+				files = append(files, schema.SessionFile{Path: name, ByteLength: info.Size()})
+			}
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, nil
+}
+
+func outputDirNames(root *os.Root, dir string) ([]string, error) {
+	info, err := root.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	file, err := root.OpenFile(dir, os.O_RDONLY|sessionFileNonblock, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.Join(err, file.Close())
+	}
+	names, err := file.Readdirnames(-1)
+	return names, errors.Join(err, file.Close())
+}
+
+func validOutputPath(name string) bool {
+	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "\\:\x00")
+}
+
 func (s *Server) handleV1DownloadFile(c *gin.Context) {
 	name := strings.TrimPrefix(c.Param("path"), "/")
-	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:\x00") {
+	if !validOutputPath(name) {
 		writeDurableError(c, durable.NewError(durable.CodeInvalidArgument, "session_files", "invalid file path", nil))
 		return
 	}
