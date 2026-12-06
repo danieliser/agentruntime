@@ -4,6 +4,14 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.5] - 2026-12-05
+
+- Reverses the 2.6.4 redaction default. Media is preserved unless the operator enables `--redact-media` or sets `AGENTD_REDACT_MEDIA=true`.
+- Stores media once per session by SHA-256 and references it in new durable events and diagnostic logs. Existing inline records remain readable. An authenticated media route serves the original bytes, and later turns can read them through `AGENTD_MEDIA_DIR`.
+- Provides `AGENTD_OUTPUTS_DIR` for agent-written results, with Docker bind mounts, authenticated file listing and downloads, and `agentctl files` and `agentctl get`.
+- Adds repeatable `agentctl run --tag`, `agentctl purge --tag`, and opt-in automatic retention of finished sessions by age or measured storage size. Manual purge and automatic retention support dry runs.
+- Removes the offline `-redact-existing-media` strip tool.
+
 ## [2.6.4] - 2026-12-05
 
 - Media redaction, on by default (`--redact-media`, env `AGENTD_REDACT_MEDIA`).

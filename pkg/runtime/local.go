@@ -49,6 +49,13 @@ func (r *LocalRuntime) Spawn(ctx context.Context, cfg SpawnConfig) (ProcessHandl
 	cmd.Dir = cfg.WorkDir
 	configureLocalProcessGroup(cmd)
 
+	if cfg.SessionFilesDir != "" {
+		dirs, err := prepareSessionFiles(cfg.SessionFilesDir)
+		if err != nil {
+			return nil, &SpawnError{Reason: "session files", Err: errors.Join(err, cleanup())}
+		}
+		env = append(env, outputsEnv+"="+dirs.outputs, mediaEnv+"="+dirs.media)
+	}
 	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()

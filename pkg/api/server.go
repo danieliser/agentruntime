@@ -153,10 +153,9 @@ type ServerConfig struct {
 	// CLIUpdates reports the Docker image CLI auto-updater. Optional.
 	CLIUpdates CLIUpdateStatus
 
-	// PersistMedia keeps image, audio and document payloads in stored
-	// events, diagnostic logs, provider transcripts and resume bundles.
-	// False (the default, --redact-media) stores markers instead. The event
-	// broker is configured separately with Broker.SetPersistMedia.
+	// PersistMedia keeps provider media and externalizes it from diagnostic logs.
+	// The daemon passes false only when redaction is enabled. The broker
+	// is configured separately.
 	PersistMedia bool
 
 	// RuntimeProbeInterval controls passive runtime readiness refreshes.

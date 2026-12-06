@@ -57,13 +57,16 @@ func Transcript(raw []byte) ([]byte, bool) {
 // Redact returns the redacted record and how many payloads were replaced.
 // When count is zero, out is raw itself.
 func Redact(raw []byte, mode Mode) (out []byte, count int) {
-	if !MayContainMedia(raw) {
+	return transform(raw, &redactor{mode: mode})
+}
+
+func transform(raw []byte, r *redactor) ([]byte, int) {
+	if !MayContainMedia(raw) && (r.store == nil || !mayContainReferenceMedia(raw)) {
 		return raw, 0
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
 		if root, err := parseJSON(trimmed); err == nil {
-			r := &redactor{mode: mode}
 			root = r.value(root, "", nil)
 			if r.count == 0 {
 				return raw, 0
@@ -80,7 +83,7 @@ func Redact(raw []byte, mode Mode) (out []byte, count int) {
 			return result, r.count
 		}
 	}
-	text, replaced := redactText(string(raw))
+	text, replaced := r.redactText(string(raw))
 	if replaced == 0 {
 		return raw, 0
 	}

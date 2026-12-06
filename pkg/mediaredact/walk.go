@@ -9,6 +9,19 @@ import (
 type redactor struct {
 	mode  Mode
 	count int
+	store func(payload, []byte) error
+	err   error
+}
+
+func (r *redactor) marker(body []byte, mediaType string) string {
+	found := describe(body, mediaType)
+	if r.store == nil {
+		return found.marker()
+	}
+	if r.err == nil {
+		r.err = r.store(found, body)
+	}
+	return found.reference()
 }
 
 func (r *redactor) value(value *node, key string, parent *node) *node {
@@ -50,14 +63,22 @@ func (r *redactor) mediaBlock(object *node) *node {
 	if source := object.get("source"); source != nil && source.kind == kindObject {
 		data, hasData := source.getString("data")
 		sourceType, _ := source.getString("type")
-		if hasData && data != "" && sourceType != MarkerSourceType {
+		if hasData && data != "" && sourceType != MarkerSourceType && sourceType != ReferenceSourceType {
 			mediaType, _ := source.getString("media_type")
-			found := describe(payloadBytes(data, sourceType == "base64" || sourceType == ""), mediaType)
+			body := payloadBytes(data, sourceType == "base64" || sourceType == "")
+			found := describe(body, mediaType)
 			r.count++
 			if r.mode == ModeTranscript {
 				return textBlock("text", found.placeholder(blockType))
 			}
-			members := []member{{key: "type", value: stringNode(MarkerSourceType)}}
+			kind := MarkerSourceType
+			if r.store != nil {
+				kind = ReferenceSourceType
+				if r.err == nil {
+					r.err = r.store(found, body)
+				}
+			}
+			members := []member{{key: "type", value: stringNode(kind)}}
 			if sourceType != "" {
 				members = append(members, member{key: "encoding", value: stringNode(sourceType)})
 			}
@@ -66,6 +87,9 @@ func (r *redactor) mediaBlock(object *node) *node {
 				member{key: "byte_length", value: literalNode(strconv.Itoa(found.length))},
 				member{key: "sha256", value: stringNode("sha256:" + found.sha256)},
 			)
+			if r.store != nil {
+				members = append(members, member{key: "path", value: stringNode("media/" + found.sha256)})
+			}
 			for index := range object.members {
 				if object.members[index].key == "source" {
 					object.members[index].value = objectNode(members...)
@@ -111,23 +135,38 @@ func textBlock(blockType, text string) *node {
 
 // str redacts one string value. ok is false when it is unchanged.
 func (r *redactor) str(value, key string, parent *node) (string, bool) {
-	if value == "" || strings.HasPrefix(value, MarkerPrefix) {
+	if value == "" || strings.HasPrefix(value, MarkerPrefix) || (r.store != nil && strings.HasPrefix(value, "agentd-media:")) {
 		return value, false
 	}
 	if key == "base64" {
-		found := describe(payloadBytes(value, true), siblingMediaType(parent))
 		r.count++
-		return found.marker(), true
+		return r.marker(payloadBytes(value, true), siblingMediaType(parent)), true
+	}
+	if r.store != nil {
+		mediaType := ""
+		if key == "data" && parent != nil {
+			if format, ok := parent.getString("format"); ok && (format == "wav" || format == "mp3") {
+				mediaType = "audio/" + format
+			} else {
+				mediaType = siblingMediaType(parent)
+			}
+		}
+		if key == "file_data" || isMediaType(mediaType) {
+			if decoded, ok := decodeBase64(value); ok {
+				r.count++
+				return r.marker(decoded, mediaType), true
+			}
+		}
 	}
 	if len(value) >= minSniffChars && isBase64Text(value) {
 		if decoded, ok := decodeBase64(value); ok {
 			if mediaType := sniff(decoded); isMediaType(mediaType) {
 				r.count++
-				return describe(decoded, mediaType).marker(), true
+				return r.marker(decoded, mediaType), true
 			}
 		}
 	}
-	text, count := redactText(value)
+	text, count := r.redactText(value)
 	if count == 0 {
 		return value, false
 	}
@@ -162,20 +201,20 @@ var (
 )
 
 // redactText replaces data URLs and bare base64 media runs inside text.
-func redactText(text string) (string, int) {
+func (r *redactor) redactText(text string) (string, int) {
 	count := 0
 	if strings.Contains(text, ";base64,") {
 		text = dataURLPattern.ReplaceAllStringFunc(text, func(match string) string {
 			parts := dataURLPattern.FindStringSubmatch(match)
 			count++
-			return describe(payloadBytes(parts[2], true), parts[1]).marker()
+			return r.marker(payloadBytes(parts[2], true), parts[1])
 		})
 	}
 	if !hasLongBase64Run(text) {
 		return text, count
 	}
 	text = base64RunPattern.ReplaceAllStringFunc(text, func(match string) string {
-		replaced, ok := redactRun(match)
+		replaced, ok := r.redactRun(match)
 		if ok {
 			count++
 		}
@@ -187,7 +226,7 @@ func redactText(text string) (string, int) {
 // redactRun replaces a base64 run that decodes to media. A wrapped run may
 // have caught a short word on its first or last line, so those are retried
 // without that line and kept as text.
-func redactRun(match string) (string, bool) {
+func (r *redactor) redactRun(match string) (string, bool) {
 	lines := strings.Split(match, "\n")
 	for _, bounds := range [][2]int{{0, len(lines)}, {0, len(lines) - 1}, {1, len(lines)}, {1, len(lines) - 1}} {
 		start, end := bounds[0], bounds[1]
@@ -207,7 +246,7 @@ func redactRun(match string) (string, bool) {
 			continue
 		}
 		parts := append([]string(nil), lines[:start]...)
-		parts = append(parts, describe(decoded, mediaType).marker())
+		parts = append(parts, r.marker(decoded, mediaType))
 		parts = append(parts, lines[end:]...)
 		return strings.Join(parts, "\n"), true
 	}

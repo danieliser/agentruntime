@@ -14,8 +14,9 @@ import (
 )
 
 // PurgeRequest selects terminal sessions to purge: either explicit IDs or
-// every terminal session last updated before a time. Exactly one is set.
+// every terminal session last updated before a time, or a tag. Exactly one is set.
 type PurgeRequest struct {
+	Tag    string     `json:"tag,omitempty"`
 	IDs    []string   `json:"ids,omitempty"`
 	Before *time.Time `json:"before,omitempty"`
 	DryRun bool       `json:"dry_run,omitempty"`
@@ -70,7 +71,7 @@ func (c *Client) PurgeSession(ctx context.Context, sessionID string, dryRun bool
 	return c.doPurge(request)
 }
 
-// PurgeSessions purges by ID list or cutoff through POST
+// PurgeSessions purges by ID list, tag, or cutoff through POST
 // /api/v1/sessions/purge. Live and unknown sessions are reported per session
 // rather than failing the request. When any session fails, the report is
 // returned together with an error.

@@ -70,8 +70,8 @@ func main() {
 	cliAutoUpdate := flag.Bool("cli-auto-update", true, "Check for newer Claude Code and Codex CLIs and move new Docker sessions onto tested images")
 	cliPin := flag.String("cli-pin", "", "Keep the Dockerfile version for these CLIs (claude-code, codex, or all)")
 	cliUpdateInterval := flag.Duration("cli-update-interval", cliupdate.DefaultInterval, "How often to check for newer CLIs")
-	redactMediaFlag := flag.Bool("redact-media", true, "Store image, audio and document payloads as markers (type, media type, size, sha256) instead of their content")
-	redactExistingMedia := flag.Bool("redact-existing-media", false, "Rewrite media stored before 2.6.4 into marker form and exit (agentd must be stopped)")
+	redactMediaFlag := redactMediaOption(flag.CommandLine)
+	retentionFlags := retentionOptions(flag.CommandLine)
 	flag.Parse()
 
 	identity := buildinfo.Current()
@@ -104,24 +104,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid media redaction configuration: %v", err)
 	}
-	if *redactExistingMedia {
-		if err := runRedactExistingMedia(*dataDir, os.Stdout); err != nil {
-			log.Fatalf("redact existing media: %v", err)
-		}
-		os.Exit(0)
+	retention, err := configuredRetention(*retentionFlags)
+	if err != nil {
+		log.Fatalf("invalid session retention configuration: %v", err)
 	}
-
 	log.Printf("agentd %s (%s) starting", identity.Version, identity.Commit)
 	log.Printf("data dir: %s", *dataDir)
-	unlockDataDir, err := lockDataDir(*dataDir, false)
-	if err != nil {
-		log.Fatalf("data directory unavailable (is -redact-existing-media running?): %v", err)
-	}
-	defer unlockDataDir()
 	if redactMedia {
 		log.Printf("media redaction: on (stored records keep markers, not image/audio/document payloads)")
 	} else {
-		log.Printf("media redaction: off (--redact-media=false); media payloads are stored as received")
+		log.Printf("media redaction: off (--redact-media=false); media payloads are saved as session files")
 	}
 	authToken, err := api.LoadOrCreateAuthToken(*dataDir)
 	if err != nil {
@@ -146,6 +138,7 @@ func main() {
 	}
 	eventBroker := eventstream.New(durableStore)
 	eventBroker.SetPersistMedia(!redactMedia)
+	eventBroker.SetMediaDirectory(*dataDir)
 	resolvedPluginConfig := *pluginConfigPath
 	if resolvedPluginConfig == "" {
 		resolvedPluginConfig = defaultPluginConfigPath(*dataDir)
@@ -295,6 +288,7 @@ func main() {
 	// Wire the spawner after server creation to break the circular dependency
 	// between api.Server (needs chatManager) and chatManager (needs spawner).
 	chatManager.SetSpawner(srv)
+	defer srv.StartRetention(context.Background(), retention)()
 
 	// Graceful shutdown on SIGINT/SIGTERM.
 	go func() {

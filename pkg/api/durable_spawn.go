@@ -197,8 +197,9 @@ func (s *Server) spawnDurableSession(ctx context.Context, req SessionRequest) (*
 	}
 	generationNumber := stored.ActiveGeneration + 1
 	spawnConfig := runtime.SpawnConfig{
-		DataDir:   s.dataDir,
-		SessionID: sess.ID, Generation: generationNumber, IdempotencyKey: stored.IdempotencyKey,
+		SessionFilesDir: s.sessionFilesDir(sess.ID),
+		DataDir:         s.dataDir,
+		SessionID:       sess.ID, Generation: generationNumber, IdempotencyKey: stored.IdempotencyKey,
 		RequestHash: stored.RequestHash, AgentName: req.Agent,
 		ExecutionPolicyHash: resolvedPolicy.Hash,
 		Cmd:                 runtimeSpawnCommand(command, rt.Name(), req.Agent), Prompt: req.Prompt, Model: req.Model,

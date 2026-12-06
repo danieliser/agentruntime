@@ -32,18 +32,20 @@ var diagnosticCredentialPatterns = []*regexp.Regexp{
 // It implements io.Writer so it can be composed with the ReplayBuffer
 // via io.MultiWriter in the drain goroutine.
 type LogWriter struct {
-	file       *os.File
-	path       string
-	redactions [][]byte
-	keepMedia  bool
-	pending    []byte
-	discarding bool
-	mu         sync.Mutex
+	file           *os.File
+	path           string
+	redactions     [][]byte
+	keepMedia      bool
+	mediaTransform func([]byte) ([]byte, error)
+	pending        []byte
+	discarding     bool
+	mu             sync.Mutex
 }
 
 type logWriterConfig struct {
-	redactions []string
-	keepMedia  bool
+	redactions     []string
+	keepMedia      bool
+	mediaTransform func([]byte) ([]byte, error)
 }
 
 // WithPersistMedia keeps image, audio and document payloads in the
@@ -52,6 +54,11 @@ func WithPersistMedia(keep bool) LogWriterOption {
 	return func(config *logWriterConfig) {
 		config.keepMedia = keep
 	}
+}
+
+// WithMediaTransform externalizes media after diagnostic secrets are scrubbed.
+func WithMediaTransform(transform func([]byte) ([]byte, error)) LogWriterOption {
+	return func(config *logWriterConfig) { config.mediaTransform = transform }
 }
 
 // LogWriterOption configures diagnostic-only log behavior.
@@ -94,7 +101,7 @@ func NewLogWriter(dir, sessionID string, options ...LogWriterOption) (*LogWriter
 			option(&config)
 		}
 	}
-	return &LogWriter{file: f, path: path, redactions: diagnosticRedactionVariants(config.redactions), keepMedia: config.keepMedia}, nil
+	return &LogWriter{file: f, path: path, redactions: diagnosticRedactionVariants(config.redactions), keepMedia: config.keepMedia, mediaTransform: config.mediaTransform}, nil
 }
 
 // LogFilePath returns the canonical NDJSON log file path for a session.
@@ -208,7 +215,7 @@ func (l *LogWriter) Path() string {
 }
 
 func (l *LogWriter) sanitize(record []byte) []byte {
-	if !l.keepMedia {
+	if !l.keepMedia && l.mediaTransform == nil {
 		record, _ = mediaredact.Record(record)
 	}
 	result := append([]byte(nil), record...)
@@ -217,6 +224,13 @@ func (l *LogWriter) sanitize(record []byte) []byte {
 	}
 	for _, pattern := range diagnosticCredentialPatterns {
 		result = pattern.ReplaceAll(result, []byte("${1}[REDACTED]${2}"))
+	}
+	if l.mediaTransform != nil {
+		transformed, err := l.mediaTransform(result)
+		if err != nil {
+			return []byte("{\"diagnostic\":\"media_storage_failed\"}\n")
+		}
+		return transformed
 	}
 	return result
 }

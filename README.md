@@ -656,86 +656,98 @@ AgentD defaults to `~/.agentd`:
   logs/               diagnostic NDJSON mirrors and output hashes
   sessions/           reconstructable materialized session files
   credentials/        AgentD-managed credential copies when enabled
-  claude-sessions/    per-session Claude homes (media redacted at process exit)
-  codex-sessions/     per-session Codex homes (media redacted at process exit)
-  resume-states/      portable resume bundles (media redacted on copy-out)
-  agentd.lock         held by the running daemon; maintenance takes it exclusively
+  claude-sessions/    per-session Claude homes
+  codex-sessions/     per-session Codex homes
+  session-data/       per-session media and outputs
+  resume-states/      portable resume bundles
 ```
 
 The SQLite store is authoritative for v1 replay. Compatibility logs and in-memory replay buffers are not accepted as proof of a complete durable event history.
 
 Never place secret values in durable request metadata. Environment secrets must be explicitly named in `secret_grants`; values are launch-only and excluded from the reconstructable request manifest and logs.
 
-## Media redaction and session purge
+## Session media and files
 
-AgentD does not keep image, audio, video or PDF payloads that pass through a
-session, in either direction. Before a record is stored, each payload is
-replaced by a marker that keeps the block type, media type, byte length and
-sha256:
+AgentD preserves media by default. Its event ledger and diagnostic transcripts
+replace embedded image, audio, video and document payloads with references to
+`session-data/<session-id>/media/<sha256>` under the data root. Identical
+payloads in the same session share one file. References carry the media type,
+byte length and SHA-256. Claude source blocks use structured references:
 
 ```json
-{"type":"image","source":{"type":"agentd_redacted","encoding":"base64","media_type":"image/png","byte_length":48213,"sha256":"sha256:9f2c…"}}
+{"type":"image","source":{"type":"agentd_media","encoding":"base64","media_type":"image/png","byte_length":48213,"sha256":"sha256:9f2c…","path":"media/9f2c…"}}
 ```
 
-Strings that carried media become `agentd-redacted:image/png;bytes=48213;sha256=…`.
-This applies to durable events, activity and replay, observer plugins and
-diagnostic logs. Live subscribers (SSE, WebSocket, CLI attach) still receive
-each record exactly as the provider produced it. Provider homes that AgentD
-manages (`claude-sessions/<id>`, `codex-sessions/<id>`) are redacted when each
-provider process exits, using text placeholders the provider still accepts on
-resume, and media files in them are deleted; Docker sessions remove these
-directories when the container ends. Portable resume bundles are redacted on
-copy-out. `--redact-media=false` (or `AGENTD_REDACT_MEDIA=false`) restores the
-2.6.3 behaviour.
+References inside text use
+`agentd-media:media/<sha256>;type=image/png;bytes=48213;sha256=<sha256>`.
+Live provider events still carry the original bytes. Existing inline records
+remain readable. Provider-owned conversation state and portable resume bundles
+keep their native formats so Claude and Codex can resume them. Request
+manifests and validated final JSON artifacts also keep their existing format.
 
-Not covered: prompt text kept in a session's request manifest, `backups/`
-snapshots, data written by external observer plugins, and transcripts a
-local-runtime provider writes into the host user's own `~/.claude` or
-`~/.codex`.
-
-Purge a finished session and everything stored for it (events, receipts, logs,
-provider homes, observer checkpoints, resume bundles, labeled containers and
-its persist volume). Live sessions are refused, not stopped:
+Agents can read the session's media files from `$AGENTD_MEDIA_DIR` and write
+returnable files to `$AGENTD_OUTPUTS_DIR`. For Docker sessions these are
+`/agentd/media` (read-only) and `/agentd/outputs` (writable). Both directories
+persist across generations of the same session. Docker's host must see the
+daemon's data root at the same path for the bind mounts.
 
 ```sh
-agentctl purge SESSION_ID --dry-run       # report only
-agentctl purge SESSION_ID OTHER_ID        # purge
-agentctl purge --before 7d                # every terminal session older than 7 days
-agentd_curl -X DELETE http://127.0.0.1:38093/api/v1/sessions/SESSION_ID
-agentd_curl -X POST http://127.0.0.1:38093/api/v1/sessions/purge \
-  -H 'Content-Type: application/json' -d '{"before":"2026-12-01T00:00:00Z","dry_run":true}'
+agentctl files SESSION_ID
+agentctl get SESSION_ID reports/result.csv -o result.csv
 ```
 
-`DELETE /api/v1/sessions/{id}` returns 404 for an unknown session and 409 for a
-live one. `POST /api/v1/sessions/purge` takes exactly one of `ids` or `before`
-(RFC 3339) and reports each session as `purged`, `would_purge`, `conflict`,
-`not_found` or `failed`; `before` also removes orphaned logs and provider homes
-older than the cutoff. Both accept `dry_run` and `reclaim` (default true: the
-database is vacuumed when idle, otherwise incremental vacuum and a WAL
-truncate). The response lists every path removed with its size.
+`get` writes bytes to stdout by default. With `-o` it creates a new file.
+These routes use the regular AgentD bearer token:
 
-A session is reported as `conflict` and left untouched while it is live, while
-a named chat references it, or while a session outside the request resumes from
-it (resumed sessions share their lineage's volume, so a lineage is purged
-together). A session whose runtime is not configured on this daemon is
-reported as `failed` and kept, because its containers could not be found again.
-Provider homes are redacted and purged without following symlinks, so an agent
-cannot redirect either to files outside its home.
+| Method and path | Response |
+| --- | --- |
+| `GET /api/v1/sessions/{id}/files` | Output paths and byte lengths |
+| `GET /api/v1/sessions/{id}/files/{path}` | Bytes for an output file, including nested paths |
+| `GET /api/v1/sessions/{id}/media/{sha}` | Original media bytes by lowercase SHA-256, without the `sha256:` prefix |
 
-Data stored by an earlier version can be rewritten into marker form once, with
-the daemon stopped:
+To enable the 2.6.4 redaction behavior, set `--redact-media` or
+`AGENTD_REDACT_MEDIA=true`. New media events and diagnostic logs then store
+`agentd_redacted` or `agentd-redacted:` markers. Managed provider homes are
+redacted on process exit and portable resume copies are filtered on export.
+The setting applies going forward. Backups, existing data, agent-written
+outputs, and provider state outside the daemon's control keep their contents.
+The offline `-redact-existing-media` command was removed in 2.6.5.
+
+## Session retention and purge
+
+Automatic retention is disabled by default. Set a maximum age, maximum size,
+or both. Environment settings override flags.
+
+| Flag | Environment variable | Default |
+| --- | --- | --- |
+| `--retention-max-age` | `AGENTD_RETENTION_MAX_AGE` | `0` (disabled) |
+| `--retention-max-bytes` | `AGENTD_RETENTION_MAX_BYTES` | `0` (disabled) |
+| `--retention-interval` | `AGENTD_RETENTION_INTERVAL` | `1h` |
+| `--retention-dry-run` | `AGENTD_RETENTION_DRY_RUN` | `false` |
+
+A sweep considers finished sessions, oldest first. Age is time since the
+last durable update (use a Go duration, such as `168h`). The size limit
+counts stored event bodies, request manifests and session-owned files.
+SQLite page overhead, backups and Docker volume contents are outside the
+byte accounting. Active sessions, named chat sessions, and resume sources
+with remaining descendants are protected. The daemon logs each removal and
+logs candidates without deleting when dry-run is enabled.
 
 ```sh
-# stop agentd (launchctl/systemctl), then:
-agentd -redact-existing-media -data-dir ~/.agentd
-# start agentd again
+agentctl run --provider codex --model MODEL --cwd "$PWD" --tag sample --tag project=demo "Run checks"
+agentctl purge --tag project=demo --dry-run
+agentctl purge SESSION_ID OTHER_ID --dry-run
+agentctl purge --before 7d --dry-run
 ```
 
-It prints a JSON report (events, log and transcript files rewritten, media
-files removed, bundles rewritten, database size before and after) and refuses
-to run while any agentd uses the data directory. It does not change `backups/`
-or Docker persist volumes; it lists them under `not_changed` so you can purge
-or delete them.
+The existing session creation API accepts `"tags":{"sample":"true","project":"demo"}`.
+A bare tag selects by key. Use `key=value` for an exact value. The authenticated
+`POST /api/v1/sessions/purge` accepts exactly one selector, `ids`, `before`
+(RFC 3339) or `tag`, plus `dry_run` and `reclaim` (true by default).
+The existing single-session `DELETE /api/v1/sessions/{id}` also accepts
+`dry_run` and `reclaim`. Manual age-based purge additionally sweeps orphaned
+diagnostic logs and provider homes. Tagged purge and automatic retention
+operate on recorded sessions.
 
 ## Docker reconstruction
 

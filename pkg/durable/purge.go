@@ -33,15 +33,8 @@ type SpaceReclaimer interface {
 	ReclaimSpace(ctx context.Context, full bool) (ReclaimReport, error)
 }
 
-// StoredMediaReport summarizes a rewrite of stored records into marker form.
-type StoredMediaReport struct {
-	Sessions int64 `json:"sessions"`
-	Events   int64 `json:"events"`
-	Payloads int64 `json:"payloads"`
-}
-
-// MediaRewriter rewrites stored event raw bytes and payloads with redact,
-// which returns the new bytes and the number of payloads it replaced.
-type MediaRewriter interface {
-	RewriteStoredMedia(ctx context.Context, redact func([]byte) ([]byte, int)) (StoredMediaReport, error)
+// SessionStorageSizer reports measured stored payload bytes by finished
+// session ID. Files are accounted for separately by the caller.
+type SessionStorageSizer interface {
+	FinishedSessionStorage(ctx context.Context) (map[string]int64, error)
 }

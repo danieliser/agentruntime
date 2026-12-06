@@ -812,6 +812,13 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 		})
 	}
 
+	fileEnv, err := dockerSessionFiles(cfg.SessionFilesDir, mounts)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	mounts = append(mounts, fileEnv.mounts...)
+
 	// Fix ownership on volume mounts so the non-root container user can write.
 	// Docker volumes are root-owned by default; the agent user (UID 1000)
 	// can't write to them without DAC_OVERRIDE (which requires root or
@@ -857,6 +864,9 @@ func (r *DockerRuntime) prepareRun(cfg SpawnConfig) (*dockerRunSpec, error) {
 	}
 	if cfg.TaskID != "" {
 		envValues["TASK_ID"] = cfg.TaskID
+	}
+	for key, value := range fileEnv.env {
+		envValues[key] = value
 	}
 	envFile, err := writeDockerEnvFile(envValues)
 	if err != nil {

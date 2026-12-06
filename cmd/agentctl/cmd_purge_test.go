@@ -30,7 +30,10 @@ func TestParsePurgeArgs(t *testing.T) {
 	if request, err := parsePurgeArgs([]string{"--before=7d"}, now); err != nil || request.Before == nil {
 		t.Fatalf("--before=7d = %+v, %v", request, err)
 	}
-	for _, args := range [][]string{{}, {"--dry-run"}, {"a", "--before", "7d"}, {"--before"}, {"--before", "soon"}, {"a", "--force-all"}, {"--before", "7d", "--before", "8d"}} {
+	if request, err := parsePurgeArgs([]string{"--tag=project=demo", "--dry-run"}, now); err != nil || request.Tag != "project=demo" || !request.DryRun {
+		t.Fatalf("tag = %+v, %v", request, err)
+	}
+	for _, args := range [][]string{{"a", "--tag", "demo"}, {"--tag", "demo", "--before", "7d"}, {}, {"--dry-run"}, {"a", "--before", "7d"}, {"--before"}, {"--before", "soon"}, {"a", "--force-all"}, {"--before", "7d", "--before", "8d"}} {
 		if _, err := parsePurgeArgs(args, now); !errors.Is(err, ErrUsage) {
 			t.Fatalf("%q accepted: %v", args, err)
 		}

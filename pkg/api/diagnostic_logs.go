@@ -65,11 +65,21 @@ func safeSessionPathElement(id string) bool {
 	return true
 }
 
-func (log diagnosticLog) options() []session.LogWriterOption {
-	return []session.LogWriterOption{
+func (log diagnosticLog) options(sessionID string) []session.LogWriterOption {
+	options := []session.LogWriterOption{
 		session.WithDiagnosticRedactions(log.redactions...),
 		session.WithPersistMedia(log.persistMedia),
 	}
+	if log.persistMedia && log.dataDir != "" {
+		options = append(options, session.WithMediaTransform(func(raw []byte) ([]byte, error) {
+			out, err := mediaredact.Externalize(raw, log.dataDir, sessionID)
+			if err != nil {
+				stdlog.Printf("[session %s] diagnostic media storage failed: %v", sessionID, err)
+			}
+			return out, err
+		}))
+	}
+	return options
 }
 
 // diagnosticLog returns the mirror settings for a session request.

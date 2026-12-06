@@ -84,6 +84,7 @@ type Broker struct {
 	// persistMedia stores image, audio and document payloads as received.
 	// The default (false) stores markers instead; see pkg/mediaredact.
 	persistMedia bool
+	mediaDataDir string
 
 	// afterCommit is a fault-injection seam used to prove recovery from the
 	// append/publish crash boundary.
@@ -129,13 +130,37 @@ func (broker *Broker) SetPersistMedia(persist bool) {
 	broker.persistMedia = persist
 }
 
+// SetMediaDirectory enables content-addressed storage in preserve mode.
+func (broker *Broker) SetMediaDirectory(dataDir string) {
+	broker.mediaDataDir = dataDir
+}
+
 // storedBytes is the form of raw that may be persisted.
-func (broker *Broker) storedBytes(raw []byte) []byte {
-	if broker.persistMedia || len(raw) == 0 {
-		return raw
+func (broker *Broker) storedBytes(sessionID string, raw []byte) ([]byte, error) {
+	if broker.persistMedia {
+		if broker.mediaDataDir != "" {
+			return mediaredact.Externalize(raw, broker.mediaDataDir, sessionID)
+		}
+		return raw, nil
 	}
 	redacted, _ := mediaredact.Record(raw)
-	return redacted
+	return redacted, nil
+}
+
+// A retry may predate this storage format or the current redaction setting.
+func sameStoredRecord(stored, incoming []byte) bool {
+	if bytes.Equal(stored, incoming) {
+		return true
+	}
+	redacted, changed := mediaredact.Record(incoming)
+	if changed && bytes.Equal(stored, redacted) {
+		return true
+	}
+	if !bytes.Contains(stored, []byte("agentd_media")) && !bytes.Contains(stored, []byte("agentd-media:")) {
+		return false
+	}
+	references, changed := mediaredact.References(incoming)
+	return changed && bytes.Equal(stored, references)
 }
 
 // SetCommittedObserver registers the non-blocking notification used to wake an
@@ -162,16 +187,19 @@ func (broker *Broker) Ingest(ctx context.Context, params IngestParams) (durable.
 	defer state.mu.Unlock()
 	// Metadata can improve as a child runs. An exact retry must return its
 	// original immutable envelope, rather than re-derive it with newer facts.
-	storedRaw := broker.storedBytes(params.Record.Raw)
 	previous, lookupErr := broker.store.GetEventByID(ctx, sourceEventID(params))
 	if lookupErr == nil {
-		if !bytes.Equal(previous.Raw, storedRaw) {
+		if !sameStoredRecord(previous.Raw, params.Record.Raw) {
 			return durable.Event{}, durable.NewError(durable.CodeImmutableConflict, op, "native source position changed", nil)
 		}
 		return previous, nil
 	}
 	if !durable.IsCode(lookupErr, durable.CodeNotFound) {
 		return durable.Event{}, lookupErr
+	}
+	storedRaw, err := broker.storedBytes(params.SessionID, params.Record.Raw)
+	if err != nil {
+		return durable.Event{}, err
 	}
 	if state.children == nil {
 		index, err := loadSubagentIndex(ctx, broker.store, params.SessionID)
@@ -206,6 +234,10 @@ func (broker *Broker) Ingest(ctx context.Context, params IngestParams) (durable.
 		}
 	}
 	eventType, payload = state.children.apply(eventType, payload)
+	storedPayload, err := broker.storedBytes(params.SessionID, payload)
+	if err != nil {
+		return durable.Event{}, err
+	}
 	result, err := broker.store.AppendEvent(ctx, durable.AppendEventParams{
 		SchemaVersion: SchemaVersion,
 		EventID:       sourceEventID(params),
@@ -214,7 +246,7 @@ func (broker *Broker) Ingest(ctx context.Context, params IngestParams) (durable.
 		Timestamp:     params.Record.Timestamp,
 		Type:          eventType,
 		Stream:        stream,
-		Payload:       broker.storedBytes(payload),
+		Payload:       storedPayload,
 		Raw:           storedRaw,
 	})
 	if err != nil {
@@ -268,7 +300,10 @@ func (broker *Broker) IngestTerminal(ctx context.Context, params TerminalParams)
 	if err != nil {
 		return durable.Event{}, durable.NewError(durable.CodeIndeterminate, op, "encode terminal event", err)
 	}
-	raw = broker.storedBytes(raw)
+	raw, err = broker.storedBytes(params.SessionID, raw)
+	if err != nil {
+		return durable.Event{}, err
+	}
 	state := broker.session(params.SessionID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -303,7 +338,12 @@ func (broker *Broker) IngestOutput(ctx context.Context, params OutputParams) (du
 	if params.SessionID == "" || params.Generation < 1 || params.Timestamp.IsZero() || len(params.Raw) == 0 || !json.Valid(params.Raw) {
 		return durable.Event{}, durable.NewError(durable.CodeInvalidArgument, op, "session, generation, timestamp, and valid JSON output are required", nil)
 	}
-	outputRaw := broker.storedBytes(params.Raw)
+	// The separately validated JSON artifact must retain its exact schema
+	// and bytes in preserve mode, independently of its provider events.
+	outputRaw := params.Raw
+	if !broker.persistMedia {
+		outputRaw, _ = mediaredact.Record(params.Raw)
+	}
 	digest := sha256.Sum256(outputRaw)
 	hash := "sha256:" + hex.EncodeToString(digest[:])
 	payload, err := json.Marshal(map[string]any{
@@ -374,10 +414,6 @@ func (broker *Broker) ProbeControl(ctx context.Context, params ControlParams) (C
 	state := broker.session(params.SessionID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	wantRequested, err := broker.controlPayload(params, "requested")
-	if err != nil {
-		return ControlProbeResult{}, err
-	}
 	requested, err := broker.store.GetEventByID(ctx, controlEventID(params, "requested"))
 	if durable.IsCode(err, durable.CodeNotFound) {
 		return ControlProbeResult{}, nil
@@ -385,16 +421,20 @@ func (broker *Broker) ProbeControl(ctx context.Context, params ControlParams) (C
 	if err != nil {
 		return ControlProbeResult{}, err
 	}
-	if !bytes.Equal(requested.Raw, wantRequested) {
+	wantRequested, err := controlPayload(params, "requested")
+	if err != nil {
+		return ControlProbeResult{}, err
+	}
+	if !sameStoredRecord(requested.Raw, wantRequested) {
 		return ControlProbeResult{}, durable.NewError(durable.CodeImmutableConflict, "probe_control", "idempotency key already identifies a different control", nil)
 	}
-	wantDispatched, err := broker.controlPayload(params, "dispatched")
+	wantDispatched, err := controlPayload(params, "dispatched")
 	if err != nil {
 		return ControlProbeResult{}, err
 	}
 	dispatched, err := broker.store.GetEventByID(ctx, controlEventID(params, "dispatched"))
 	if err == nil {
-		if !bytes.Equal(dispatched.Raw, wantDispatched) {
+		if !sameStoredRecord(dispatched.Raw, wantDispatched) {
 			return ControlProbeResult{}, durable.NewError(durable.CodeImmutableConflict, "probe_control", "idempotency key already identifies a different dispatch", nil)
 		}
 		return ControlProbeResult{Exists: true, AlreadyDispatched: true}, nil
@@ -444,6 +484,14 @@ func (broker *Broker) appendControlLocked(ctx context.Context, state *sessionSta
 }
 
 func (broker *Broker) controlPayload(params ControlParams, phase string) ([]byte, error) {
+	payload, err := controlPayload(params, phase)
+	if err != nil {
+		return nil, err
+	}
+	return broker.storedBytes(params.SessionID, payload)
+}
+
+func controlPayload(params ControlParams, phase string) ([]byte, error) {
 	payload, err := json.Marshal(map[string]any{
 		"idempotency_key": params.IdempotencyKey, "kind": params.Kind,
 		"phase": phase, "command": json.RawMessage(params.Payload),
@@ -451,7 +499,7 @@ func (broker *Broker) controlPayload(params ControlParams, phase string) ([]byte
 	if err != nil {
 		return nil, durable.NewError(durable.CodeInvalidArgument, "encode_control", "encode control event", err)
 	}
-	return broker.storedBytes(payload), nil
+	return payload, nil
 }
 
 func validateControlParams(params ControlParams) error {

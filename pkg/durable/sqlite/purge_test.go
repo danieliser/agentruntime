@@ -1,17 +1,14 @@
 package sqlite
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/durable"
-	"github.com/danieliser/agentruntime/pkg/mediaredact"
 )
 
 func finalizeTestSession(t *testing.T, ctx context.Context, store *Store, sessionID string, lastSequence int64) {
@@ -96,7 +93,7 @@ func TestPurgeSessionRemovesEveryRowOfTerminalSessionOnly(t *testing.T) {
 	}
 }
 
-func TestRewriteStoredMediaAndReclaimSpace(t *testing.T) {
+func TestPurgeReclaimsSpaceUsedByLegacyInlineMedia(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "agentd.sqlite")
 	store := openTestStore(t, path)
@@ -118,36 +115,15 @@ func TestRewriteStoredMediaAndReclaimSpace(t *testing.T) {
 	}
 	finalizeTestSession(t, ctx, store, "media-session", 9)
 
-	report, err := store.RewriteStoredMedia(ctx, func(data []byte) ([]byte, int) { return mediaredact.Redact(data, mediaredact.ModeRecord) })
-	if err != nil {
+	if _, err := store.PurgeSession(ctx, "media-session", false); err != nil {
 		t.Fatal(err)
 	}
-	if report.Sessions != 1 || report.Events != 8 || report.Payloads != 8 {
-		t.Fatalf("report = %+v", report)
-	}
-	page, err := store.ListEvents(ctx, durable.EventQuery{SessionID: "media-session"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range page.Events {
-		if bytes.Contains(event.Raw, []byte(encoded[:64])) || strings.Contains(string(event.Payload), encoded[:64]) {
-			t.Fatalf("event %d still holds media", event.Sequence)
-		}
-	}
-	again, err := store.RewriteStoredMedia(ctx, func(data []byte) ([]byte, int) { return mediaredact.Redact(data, mediaredact.ModeRecord) })
-	if err != nil || again.Events != 0 {
-		t.Fatalf("second rewrite = %+v, %v", again, err)
-	}
-
 	reclaim, err := store.ReclaimSpace(ctx, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reclaim.Mode != "vacuum" || reclaim.BytesAfter >= reclaim.BytesBefore/2 {
 		t.Fatalf("reclaim = %+v", reclaim)
-	}
-	if _, err := store.PurgeSession(ctx, "media-session", false); err != nil {
-		t.Fatal(err)
 	}
 	incremental, err := store.ReclaimSpace(ctx, false)
 	if err != nil || incremental.Mode != "incremental" {

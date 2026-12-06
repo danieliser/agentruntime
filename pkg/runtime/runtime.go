@@ -179,6 +179,9 @@ type SpawnConfig struct {
 	// container resources, or agent-config materialization.
 	Request *apischema.SessionRequest
 
+	// SessionFilesDir is the daemon-selected root for session outputs and media.
+	SessionFilesDir string
+
 	// SessionDir points to a location where runtimes can publish the host path
 	// to any materialized per-session files they create.
 	SessionDir *string

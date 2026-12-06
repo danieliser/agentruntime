@@ -49,7 +49,7 @@ func cmdPurge(ctx *Context, args []string) error {
 
 func parsePurgeArgs(args []string, now time.Time) (agentclient.PurgeRequest, error) {
 	var request agentclient.PurgeRequest
-	usage := fmt.Errorf("%w: purge ID... | --before TIME [--dry-run] [--no-reclaim]", ErrUsage)
+	usage := fmt.Errorf("%w: purge ID... | --before TIME | --tag TAG [--dry-run] [--no-reclaim]", ErrUsage)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		name, value, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
@@ -64,6 +64,19 @@ func parsePurgeArgs(args []string, now time.Time) (agentclient.PurgeRequest, err
 		case name == "no-reclaim" && !hasValue:
 			off := false
 			request.Reclaim = &off
+		case name == "tag":
+			if !hasValue {
+				i++
+				if i >= len(args) {
+					return request, usage
+				}
+				value = args[i]
+			}
+			key, tagValue, exact := strings.Cut(value, "=")
+			if request.Tag != "" || key == "" || strings.TrimSpace(key) != key || strings.HasPrefix(key, "-") || (exact && tagValue == "") {
+				return request, usage
+			}
+			request.Tag = value
 		case name == "before":
 			if !hasValue {
 				i++
@@ -84,7 +97,13 @@ func parsePurgeArgs(args []string, now time.Time) (agentclient.PurgeRequest, err
 			return request, fmt.Errorf("%w: purge: unknown flag %s", ErrUsage, arg)
 		}
 	}
-	if (len(request.IDs) == 0) == (request.Before == nil) {
+	selectors := 0
+	for _, selected := range []bool{len(request.IDs) > 0, request.Before != nil, request.Tag != ""} {
+		if selected {
+			selectors++
+		}
+	}
+	if selectors != 1 {
 		return request, usage
 	}
 	for _, id := range request.IDs {

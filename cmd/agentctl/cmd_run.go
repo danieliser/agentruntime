@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/api"
@@ -24,13 +25,25 @@ func cmdRun(ctx *Context, args []string) error {
 	portable := fs.Bool("portable-resume", false, "snapshot provider state before Docker cleanup")
 	permissions := fs.String("permissions", "", "restricted or unrestricted provider permissions")
 	approval := fs.String("approval-policy", "", "on-request or never (requires --permissions)")
+	tags := make(map[string]string)
+	fs.Func("tag", "session tag (repeatable, key or key=value)", func(input string) error {
+		key, value, hasValue := strings.Cut(input, "=")
+		if key == "" || strings.TrimSpace(key) != key || (hasValue && value == "") {
+			return fmt.Errorf("invalid tag %q", input)
+		}
+		if !hasValue {
+			value = "true"
+		}
+		tags[key] = value
+		return nil
+	})
 	if fs.Parse(args) != nil || len(fs.Args()) != 1 || model == "" || cwd == "" || (provider != "claude" && provider != "codex") || (runtime != "local" && runtime != "docker") {
-		return fmt.Errorf("%w: run --provider claude|codex --model M [--effort E] --cwd DIR [--runtime local|docker] \"task\"", ErrUsage)
+		return fmt.Errorf("%w: run --provider claude|codex --model M [--effort E] --cwd DIR [--runtime local|docker] [--tag TAG] \"task\"", ErrUsage)
 	}
 	if *contextMode != "" && *contextMode != "clean" {
 		return fmt.Errorf("%w: --context supports clean", ErrUsage)
 	}
-	req := api.SessionRequest{Context: *contextMode, Agent: provider, Model: model, Effort: effort, WorkDir: cwd, Runtime: runtime, Prompt: fs.Arg(0)}
+	req := api.SessionRequest{Context: *contextMode, Agent: provider, Model: model, Effort: effort, WorkDir: cwd, Runtime: runtime, Prompt: fs.Arg(0), Tags: tags}
 	if *keepWarm < 0 || *keepWarm > 24*time.Hour || ((*keepWarm > 0 || *portable) && runtime != "docker") {
 		return fmt.Errorf("%w: --keep-warm requires Docker and a positive duration up to 24h; --portable-resume requires Docker", ErrUsage)
 	}

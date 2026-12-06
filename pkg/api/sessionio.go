@@ -18,7 +18,7 @@ func AttachSessionIO(sess *session.Session, logDir string, diagnostics diagnosti
 		return
 	}
 
-	logw, err := session.NewLogWriter(logDir, sess.ID, diagnostics.options()...)
+	logw, err := session.NewLogWriter(logDir, sess.ID, diagnostics.options(sess.ID)...)
 	if err != nil {
 		log.Printf("[session %s] warning: log file creation failed: %v", sess.ID, err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/danieliser/agentruntime/pkg/durable"
+	"github.com/danieliser/agentruntime/pkg/mediaredact"
 	"github.com/danieliser/agentruntime/pkg/runtime"
 	"github.com/danieliser/agentruntime/pkg/session"
 )
@@ -35,6 +36,7 @@ const (
 
 type purgeRequest struct {
 	IDs     []string `json:"ids"`
+	Tag     string   `json:"tag"`
 	Before  string   `json:"before"`
 	DryRun  bool     `json:"dry_run"`
 	Reclaim *bool    `json:"reclaim"`
@@ -113,8 +115,14 @@ func (s *Server) handleV1PurgeSessions(c *gin.Context) {
 		writeDurableError(c, durable.NewError(durable.CodeInvalidArgument, "purge_sessions", "invalid purge request", err))
 		return
 	}
-	if (len(request.IDs) == 0) == (request.Before == "") {
-		writeDurableError(c, durable.NewError(durable.CodeInvalidArgument, "purge_sessions", "give either ids or before", nil))
+	selectors := 0
+	for _, selected := range []bool{len(request.IDs) > 0, request.Before != "", request.Tag != ""} {
+		if selected {
+			selectors++
+		}
+	}
+	if selectors != 1 || (request.Tag != "" && !validPurgeTag(request.Tag)) {
+		writeDurableError(c, durable.NewError(durable.CodeInvalidArgument, "purge_sessions", "give exactly one of ids, before, or a valid tag", nil))
 		return
 	}
 	var before time.Time
@@ -133,7 +141,7 @@ func (s *Server) handleV1PurgeSessions(c *gin.Context) {
 		}
 	}
 	reclaim := request.Reclaim == nil || *request.Reclaim
-	response, err := s.purgeSessions(c.Request.Context(), request.IDs, before, request.DryRun, reclaim)
+	response, err := s.purgeSelected(c.Request.Context(), request.IDs, before, request.Tag, nil, request.DryRun, reclaim)
 	if err != nil {
 		writeDurableError(c, err)
 		return
@@ -160,6 +168,10 @@ func optionalBoolQuery(c *gin.Context, name string, fallback bool) (bool, error)
 // purgeSessions purges explicit ids, or every terminal session last updated
 // before the cutoff plus AgentD-made files no session record owns.
 func (s *Server) purgeSessions(parent context.Context, ids []string, before time.Time, dryRun, reclaim bool) (purgeResponse, error) {
+	return s.purgeSelected(parent, ids, before, "", nil, dryRun, reclaim)
+}
+
+func (s *Server) purgeSelected(parent context.Context, ids []string, before time.Time, tag string, retention *retentionRun, dryRun, reclaim bool) (purgeResponse, error) {
 	const op = "purge_sessions"
 	response := purgeResponse{DryRun: dryRun, Sessions: []purgeSessionReport{}}
 	purger, ok := s.durableStore.(durable.SessionPurger)
@@ -179,9 +191,9 @@ func (s *Server) purgeSessions(parent context.Context, ids []string, before time
 	for _, stored := range sessions {
 		known[stored.ID] = stored
 	}
-	if !before.IsZero() {
+	if !before.IsZero() || tag != "" {
 		for _, stored := range sessions {
-			if stored.State.Terminal() && stored.UpdatedAt.Before(before) {
+			if stored.State.Terminal() && (tag == "" || matchesPurgeTag(stored, tag)) && (before.IsZero() || stored.UpdatedAt.Before(before)) {
 				ids = append(ids, stored.ID)
 			}
 		}
@@ -190,6 +202,16 @@ func (s *Server) purgeSessions(parent context.Context, ids []string, before time
 	targets := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		targets[id] = true
+	}
+	if retention != nil {
+		ids, err = s.retentionCandidates(ctx, sessions, retention)
+		if err != nil {
+			return response, err
+		}
+	}
+	if retention != nil || tag != "" {
+		// Selector-based cleanup leaves sources until their descendants are gone.
+		targets = nil
 	}
 	resumedBy := resumedByOthers(sessions, targets)
 	for _, live := range s.sessions.List() {
@@ -201,9 +223,18 @@ func (s *Server) purgeSessions(parent context.Context, ids []string, before time
 			}
 		}
 	}
-	chats := s.chatSessionIDs()
+	chats, err := s.chatSessionIDs()
+	if err != nil {
+		return response, err
+	}
 
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return response, err
+		}
+		if retention != nil && !retention.shouldPurge(known[id]) {
+			continue
+		}
 		var report purgeSessionReport
 		switch {
 		case resumedBy[id] != "":
@@ -216,6 +247,9 @@ func (s *Server) purgeSessions(parent context.Context, ids []string, before time
 			report = s.purgeOne(ctx, purger, id, dryRun)
 		}
 		response.add(report)
+		if retention != nil {
+			retention.record(report)
+		}
 	}
 	if !before.IsZero() {
 		orphans, err := s.purgeOrphans(known, before, dryRun)
@@ -325,8 +359,13 @@ func (s *Server) purgeOne(ctx context.Context, purger durable.SessionPurger, id 
 		removed, err := runtimePurger.PurgeSessionState(ctx, id, false, false)
 		report.Runtime = removed
 		if err != nil {
-			failures = append(failures, err)
+			report.Status, report.Error = purgeStatusFailed, err.Error()
+			return report
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		report.Status, report.Error = purgeStatusFailed, err.Error()
+		return report
 	}
 	for _, path := range paths {
 		if err := os.RemoveAll(path); err != nil {
@@ -416,6 +455,10 @@ func (s *Server) diagnosticDirs() []string {
 // one session. Names derive from the session ID and AgentD's own layout.
 func (s *Server) sessionPurgePaths(id string) []string {
 	var paths []string
+	sessionDir := mediaredact.SessionDir(s.dataDir, id)
+	if _, err := os.Lstat(sessionDir); err == nil {
+		paths = append(paths, sessionDir)
+	}
 	for _, dir := range s.diagnosticDirs() {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -472,7 +515,10 @@ func sessionLogFileOwner(name string) string {
 // purgeOrphans removes diagnostic logs and provider homes older than before
 // whose session has no durable record, is not live and no chat references.
 func (s *Server) purgeOrphans(known map[string]durable.Session, before time.Time, dryRun bool) ([]purgedPath, error) {
-	referenced := s.chatSessionIDs()
+	referenced, err := s.chatSessionIDs()
+	if err != nil {
+		return nil, err
+	}
 	orphan := func(id string, modified time.Time) bool {
 		if id == "" || !modified.Before(before) || referenced[id] || s.nativeSession(id) != nil || s.legacySessionLive(id) {
 			return false
@@ -526,14 +572,14 @@ func (s *Server) purgeOrphans(known map[string]durable.Session, before time.Time
 	return removed, errors.Join(failures...)
 }
 
-func (s *Server) chatSessionIDs() map[string]bool {
+func (s *Server) chatSessionIDs() (map[string]bool, error) {
 	referenced := make(map[string]bool)
 	if s.chatRegistry == nil {
-		return referenced
+		return referenced, nil
 	}
 	chats, err := s.chatRegistry.List()
 	if err != nil {
-		return referenced
+		return nil, durable.NewError(durable.CodeIndeterminate, "purge_sessions", "cannot read protected named chat sessions", err)
 	}
 	for _, record := range chats {
 		referenced[record.CurrentSession] = true
@@ -541,7 +587,7 @@ func (s *Server) chatSessionIDs() map[string]bool {
 			referenced[id] = true
 		}
 	}
-	return referenced
+	return referenced, nil
 }
 
 // resumedByOthers maps every session that a session outside targets resumes

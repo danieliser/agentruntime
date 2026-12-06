@@ -103,7 +103,7 @@ func AttachNativeSessionIO(
 		onAttach(transport)
 	}
 
-	logWriter, err := session.NewLogWriter(logDir, nativeGenerationLogID(sess.ID, generation), diagnostics.options()...)
+	logWriter, err := session.NewLogWriter(logDir, nativeGenerationLogID(sess.ID, generation), diagnostics.options(sess.ID)...)
 	if err != nil {
 		log.Printf("[session %s] warning: native log file creation failed: %v", sess.ID, err)
 	}

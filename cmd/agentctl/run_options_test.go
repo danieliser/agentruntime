@@ -16,6 +16,9 @@ func TestRunMaintainedRestrictedDocker(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
+		if req.Tags["sample"] != "true" || req.Tags["project"] != "demo" {
+			t.Errorf("tags: %v", req.Tags)
+		}
 		if req.Context != "clean" {
 			t.Errorf("context: %q", req.Context)
 		}
@@ -29,7 +32,7 @@ func TestRunMaintainedRestrictedDocker(t *testing.T) {
 	}))
 	defer ts.Close()
 	ctx, _ := commandContext(ts, true)
-	err := cmdRun(ctx, []string{"--provider", "codex", "--model", "M", "--cwd", "/repo", "--runtime", "docker", "--keep-warm", "10m", "--portable-resume", "--context", "clean", "--permissions", "restricted", "--approval-policy", "on-request", "hello"})
+	err := cmdRun(ctx, []string{"--provider", "codex", "--model", "M", "--cwd", "/repo", "--runtime", "docker", "--keep-warm", "10m", "--portable-resume", "--context", "clean", "--permissions", "restricted", "--approval-policy", "on-request", "--tag", "sample", "--tag=project=demo", "hello"})
 	if err != nil {
 		t.Fatal(err)
 	}

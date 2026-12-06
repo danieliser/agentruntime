@@ -304,6 +304,7 @@ func (s *Server) createSession(c *gin.Context, req SessionRequest) {
 	}
 	ctx := context.Background()
 	spawnConfig := runtime.SpawnConfig{
+		SessionFilesDir:     s.sessionFilesDir(sess.ID),
 		DataDir:             s.dataDir,
 		SessionID:           sess.ID,
 		Generation:          generationNumber,
@@ -559,18 +560,19 @@ func (s *Server) SpawnSession(ctx context.Context, req SessionRequest) (*session
 	sess.VolumeName = volumePlan.Name
 
 	handle, err := rt.Spawn(ctx, runtime.SpawnConfig{
-		SessionID:  sess.ID,
-		AgentName:  req.Agent,
-		Cmd:        spawnCmd,
-		Prompt:     req.Prompt,
-		Model:      req.Model,
-		Env:        req.Env,
-		WorkDir:    workDir,
-		TaskID:     req.TaskID,
-		Request:    &req,
-		SessionDir: &sess.SessionDir,
-		VolumeName: volumePlan.ExistingName,
-		PTY:        req.PTY,
+		SessionFilesDir: s.sessionFilesDir(sess.ID),
+		SessionID:       sess.ID,
+		AgentName:       req.Agent,
+		Cmd:             spawnCmd,
+		Prompt:          req.Prompt,
+		Model:           req.Model,
+		Env:             req.Env,
+		WorkDir:         workDir,
+		TaskID:          req.TaskID,
+		Request:         &req,
+		SessionDir:      &sess.SessionDir,
+		VolumeName:      volumePlan.ExistingName,
+		PTY:             req.PTY,
 	})
 	if err != nil {
 		s.sessions.Remove(sess.ID)
