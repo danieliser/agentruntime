@@ -30,6 +30,11 @@ type SessionRequest struct {
 	TaskID         string            `json:"task_id,omitempty" yaml:"task_id,omitempty"`
 	Name           string            `json:"name,omitempty"    yaml:"name,omitempty"` // human label for observability
 	Tags           map[string]string `json:"tags,omitempty"    yaml:"tags,omitempty"`
+	// DiscardMedia keeps this session's image, audio and document payloads only
+	// while it runs. Stored events and logs name their SHA-256 and say they were
+	// discarded; AgentD deletes its copies when the session ends. Claude and
+	// Codex only, not on the local runtime. Off by default.
+	DiscardMedia bool `json:"discard_media,omitempty" yaml:"discard_media,omitempty"`
 
 	// What to run
 	Agent   string `json:"agent"              yaml:"agent"`

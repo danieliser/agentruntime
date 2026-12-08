@@ -4,6 +4,10 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.6] - 2026-12-07
+
+- Adds opt-in `agentctl run --discard-media` (API `discard_media`) for Docker Claude and Codex sessions: media is usable while the session runs, stored events and logs keep only discarded markers, and AgentD deletes its copies, including the provider-state volume, when the session ends. Capabilities report `session_media`. Nothing changes without the flag.
+
 ## [2.6.5] - 2026-12-05
 
 - Reverses the 2.6.4 redaction default. Media is preserved unless the operator enables `--redact-media` or sets `AGENTD_REDACT_MEDIA=true`.

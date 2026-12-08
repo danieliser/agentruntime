@@ -25,6 +25,7 @@ func cmdRun(ctx *Context, args []string) error {
 	portable := fs.Bool("portable-resume", false, "snapshot provider state before Docker cleanup")
 	permissions := fs.String("permissions", "", "restricted or unrestricted provider permissions")
 	approval := fs.String("approval-policy", "", "on-request or never (requires --permissions)")
+	discardMedia := fs.Bool("discard-media", false, "keep this session's images, audio and documents only while it runs (Docker)")
 	tags := make(map[string]string)
 	fs.Func("tag", "session tag (repeatable, key or key=value)", func(input string) error {
 		key, value, hasValue := strings.Cut(input, "=")
@@ -38,7 +39,7 @@ func cmdRun(ctx *Context, args []string) error {
 		return nil
 	})
 	if fs.Parse(args) != nil || len(fs.Args()) != 1 || model == "" || cwd == "" || (provider != "claude" && provider != "codex") || (runtime != "local" && runtime != "docker") {
-		return fmt.Errorf("%w: run --provider claude|codex --model M [--effort E] --cwd DIR [--runtime local|docker] [--tag TAG] \"task\"", ErrUsage)
+		return fmt.Errorf("%w: run --provider claude|codex --model M [--effort E] --cwd DIR [--runtime local|docker] [--tag TAG] [--discard-media] \"task\"", ErrUsage)
 	}
 	if *contextMode != "" && *contextMode != "clean" {
 		return fmt.Errorf("%w: --context supports clean", ErrUsage)
@@ -47,6 +48,10 @@ func cmdRun(ctx *Context, args []string) error {
 	if *keepWarm < 0 || *keepWarm > 24*time.Hour || ((*keepWarm > 0 || *portable) && runtime != "docker") {
 		return fmt.Errorf("%w: --keep-warm requires Docker and a positive duration up to 24h; --portable-resume requires Docker", ErrUsage)
 	}
+	if *discardMedia && runtime != "docker" {
+		return fmt.Errorf("%w: --discard-media requires --runtime docker", ErrUsage)
+	}
+	req.DiscardMedia = *discardMedia
 	keepWarmSet := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "keep-warm" {
@@ -78,6 +83,16 @@ func cmdRun(ctx *Context, args []string) error {
 		req.ProviderPermissions = &api.ProviderPermissions{Mode: *permissions, ApprovalPolicy: policy}
 	} else if *approval != "" {
 		return fmt.Errorf("%w: --approval-policy requires --permissions", ErrUsage)
+	}
+	if req.DiscardMedia {
+		// An older daemon ignores the unknown field and would keep the media.
+		capabilities, err := ctx.API.client.GetCapabilities(context.Background())
+		if err != nil {
+			return ctx.API.safeError(err)
+		}
+		if !capabilities.SessionMedia.DiscardMedia {
+			return fmt.Errorf("this AgentD does not support --discard-media; nothing was started")
+		}
 	}
 	s, err := ctx.API.client.DispatchDurable(context.Background(), req)
 	if err != nil {

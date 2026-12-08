@@ -126,6 +126,13 @@ type providerPermissionCapabilities struct {
 	EgressDiagnostics              bool                                  `json:"egress_diagnostics"`
 }
 
+// sessionMediaCapabilities reports how media is stored and whether a request
+// may set discard_media.
+type sessionMediaCapabilities struct {
+	Storage      string `json:"storage"` // "preserve" or "redact"
+	DiscardMedia bool   `json:"discard_media"`
+}
+
 type v1Capabilities struct {
 	AgentDVersion           string                         `json:"agentd_version"`
 	CommitHash              string                         `json:"commit_hash"`
@@ -150,6 +157,7 @@ type v1Capabilities struct {
 	ResourceLimits          resourceLimitCapabilities      `json:"resource_limits"`
 	ContainerLifecycle      containerLifecycleCapabilities `json:"container_lifecycle"`
 	Skills                  skillCapabilities              `json:"skills"`
+	SessionMedia            sessionMediaCapabilities       `json:"session_media"`
 	// Models is the default model catalog the dashboard offers per provider.
 	Models map[string]modelcatalog.Provider `json:"models"`
 	// CLIUpdates reports Docker image CLI versions, auto-update and pins.
@@ -255,6 +263,7 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 		Recovery:             recovery,
 		PluginAPIVersions:    []string{observer.APIVersion}, Plugins: plugins,
 		ListenerScope: s.listenerScope, Authentication: authentication,
+		SessionMedia: s.sessionMediaCapabilities(),
 		StructuredOutput: structuredOutputCapabilities{
 			Providers: providers, NativeEnforced: true, SchemaHash: "sha256",
 			DefaultMaxBytes: DefaultStructuredOutputMaxBytes, MaximumBytes: MaximumStructuredOutputBytes,
@@ -309,4 +318,12 @@ func (s *Server) cliUpdateStatus() *cliupdate.Status {
 	}
 	status := s.cliUpdates.Status()
 	return &status
+}
+
+func (s *Server) sessionMediaCapabilities() sessionMediaCapabilities {
+	storage := "redact"
+	if s.persistMedia {
+		storage = "preserve"
+	}
+	return sessionMediaCapabilities{Storage: storage, DiscardMedia: s.durableStore != nil && s.eventBroker != nil}
 }

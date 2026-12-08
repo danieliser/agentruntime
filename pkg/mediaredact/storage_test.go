@@ -2,6 +2,9 @@ package mediaredact
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,5 +29,31 @@ func TestExternalizeDocumentAndAudio(t *testing.T) {
 		if err != nil || string(body) != test.body {
 			t.Fatalf("read blob: %q: %v", body, err)
 		}
+	}
+}
+
+func TestDiscardStoresTheBlobButLeavesNoReference(t *testing.T) {
+	frame := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), make([]byte, 600)...)
+	encoded := base64.StdEncoding.EncodeToString(frame)
+	digest := fmt.Sprintf("%x", sha256.Sum256(frame))
+	record := []byte(`{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + encoded + `"}}],"base64":"` + encoded + `"}`)
+	dir := t.TempDir()
+	stored, err := Discard(record, dir, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{DiscardedSourceType, DiscardedPrefix, digest} {
+		if !bytes.Contains(stored, []byte(want)) {
+			t.Fatalf("missing %q in %s", want, stored)
+		}
+	}
+	if bytes.Contains(stored, []byte("media/")) || bytes.Contains(stored, []byte(encoded)) {
+		t.Fatalf("payload or reference kept: %s", stored)
+	}
+	if _, err := os.Stat(filepath.Join(SessionDir(dir, "session"), "media", digest)); err != nil {
+		t.Fatalf("blob not usable during the session: %v", err)
+	}
+	if again, changed := Discarded(record); !changed || !bytes.Equal(again, stored) {
+		t.Fatalf("Discarded differs: %s", again)
 	}
 }

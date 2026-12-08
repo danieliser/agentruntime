@@ -43,7 +43,7 @@ func TestRunRejectsUnsupportedOptionsBeforeDispatch(t *testing.T) {
 	defer ts.Close()
 	cases := [][]string{
 		{"--keep-warm", "10m"}, {"--keep-warm", "-1s", "--runtime", "docker"}, {"--keep-warm", "25h", "--runtime", "docker"},
-		{"--portable-resume"}, {"--permissions", "anything"},
+		{"--portable-resume"}, {"--discard-media"}, {"--permissions", "anything"},
 		{"--runtime", "docker", "--permissions", "restricted", "--approval-policy", "untrusted"},
 		{"--permissions", "unrestricted", "--approval-policy", "on-request"}, {"--approval-policy", "never"},
 	}
@@ -87,5 +87,31 @@ func TestRunRestrictedLocal(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRunDiscardMediaRequiresDaemonSupport(t *testing.T) {
+	for name, capabilities := range map[string]string{"supported": `{"data":{"session_media":{"discard_media":true}}}`, "older daemon": `{"data":{}}`} {
+		t.Run(name, func(t *testing.T) {
+			dispatched := false
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/capabilities" {
+					_, _ = w.Write([]byte(capabilities))
+					return
+				}
+				var req api.SessionRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				dispatched = req.DiscardMedia
+				_, _ = w.Write([]byte(`{"data":{"session_id":"discard"}}`))
+			}))
+			defer ts.Close()
+			ctx, _ := commandContext(ts, true)
+			err := cmdRun(ctx, []string{"--provider", "claude", "--model", "M", "--cwd", "/repo", "--runtime", "docker", "--discard-media", "hello"})
+			if want := name == "supported"; dispatched != want || (err == nil) != want {
+				t.Fatalf("dispatched=%v err=%v", dispatched, err)
+			}
+		})
 	}
 }

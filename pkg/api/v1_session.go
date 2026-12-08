@@ -31,6 +31,7 @@ type v1SessionData struct {
 	*eventstream.Activity
 	TaskID              string                  `json:"task_id,omitempty"`
 	Tags                map[string]string       `json:"tags,omitempty"`
+	DiscardMedia        bool                    `json:"discard_media,omitempty"`
 	SessionID           string                  `json:"session_id"`
 	IdempotencyKey      string                  `json:"idempotency_key"`
 	Agent               string                  `json:"agent"`
@@ -183,6 +184,9 @@ func (s *Server) admitV1Session(ctx context.Context, request SessionRequest, run
 		return durable.CreateSessionResult{}, err
 	}
 	if err := s.validateTraceAdmission(ctx, request); err != nil {
+		return durable.CreateSessionResult{}, err
+	}
+	if err := s.validateDiscardMedia(ctx, request, runtimeName); err != nil {
 		return durable.CreateSessionResult{}, err
 	}
 	if err := s.validateSkillAdmission(request, runtimeName); err != nil {
@@ -451,7 +455,8 @@ func (s *Server) v1SessionView(c *gin.Context, stored durable.Session) v1Session
 		}
 	}
 	return v1SessionData{
-		TaskID: continuation.TaskID, Tags: continuation.Tags, SessionID: stored.ID, IdempotencyKey: stored.IdempotencyKey,
+		DiscardMedia: discardsMedia(stored),
+		TaskID:       continuation.TaskID, Tags: continuation.Tags, SessionID: stored.ID, IdempotencyKey: stored.IdempotencyKey,
 		Agent: stored.Agent, Runtime: stored.Runtime, State: stored.State,
 		Generation: stored.ActiveGeneration, GenerationState: generationState, LastSequence: stored.LastSequence,
 		CreatedAt: stored.CreatedAt, UpdatedAt: stored.UpdatedAt,
@@ -618,6 +623,12 @@ func (s *Server) finalizeV1SessionClassifiedLocked(sessionID string, result runt
 	if endedAt.Before(generation.UpdatedAt) {
 		endedAt = generation.UpdatedAt
 	}
+	filesDiscarded := s.discardSessionFiles(stored)
+	if discardsMedia(stored) {
+		// Cleaning files must not spend the receipt's deadline.
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
 	_, err = s.durableStore.FinalizeSession(ctx, durable.FinalizeSessionParams{
 		From: stored.State, GenerationFrom: generation.State, GenerationTo: generationTo,
 		Receipt: durable.TerminalReceipt{
@@ -643,6 +654,7 @@ func (s *Server) finalizeV1SessionClassifiedLocked(sessionID string, result runt
 	}
 	s.releaseEphemeralSession(stored)
 	s.releaseTerminalContainer(stored)
+	s.finishMediaDiscard(stored, filesDiscarded)
 }
 
 func (s *Server) releaseTerminalContainer(stored durable.Session) {

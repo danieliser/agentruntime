@@ -40,6 +40,8 @@ type SessionPurgeResult struct {
 	Records   durable.PurgeCounts        `json:"records"`
 	Files     []PurgedPath               `json:"files"`
 	Runtime   runtime.SessionPurgeReport `json:"runtime"`
+	// DiscardMedia says the session's media was already deleted when it ended.
+	DiscardMedia bool `json:"discard_media,omitempty"`
 }
 
 // PurgeReport is the server's account of a purge.

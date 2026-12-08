@@ -11,6 +11,8 @@ type redactor struct {
 	count int
 	store func(payload, []byte) error
 	err   error
+	// discard writes discarded markers where store would write references.
+	discard bool
 }
 
 func (r *redactor) marker(body []byte, mediaType string) string {
@@ -20,6 +22,9 @@ func (r *redactor) marker(body []byte, mediaType string) string {
 	}
 	if r.err == nil {
 		r.err = r.store(found, body)
+	}
+	if r.discard {
+		return found.discarded()
 	}
 	return found.reference()
 }
@@ -63,7 +68,7 @@ func (r *redactor) mediaBlock(object *node) *node {
 	if source := object.get("source"); source != nil && source.kind == kindObject {
 		data, hasData := source.getString("data")
 		sourceType, _ := source.getString("type")
-		if hasData && data != "" && sourceType != MarkerSourceType && sourceType != ReferenceSourceType {
+		if hasData && data != "" && sourceType != MarkerSourceType && sourceType != ReferenceSourceType && sourceType != DiscardedSourceType {
 			mediaType, _ := source.getString("media_type")
 			body := payloadBytes(data, sourceType == "base64" || sourceType == "")
 			found := describe(body, mediaType)
@@ -74,6 +79,9 @@ func (r *redactor) mediaBlock(object *node) *node {
 			kind := MarkerSourceType
 			if r.store != nil {
 				kind = ReferenceSourceType
+				if r.discard {
+					kind = DiscardedSourceType
+				}
 				if r.err == nil {
 					r.err = r.store(found, body)
 				}
@@ -87,7 +95,7 @@ func (r *redactor) mediaBlock(object *node) *node {
 				member{key: "byte_length", value: literalNode(strconv.Itoa(found.length))},
 				member{key: "sha256", value: stringNode("sha256:" + found.sha256)},
 			)
-			if r.store != nil {
+			if r.store != nil && !r.discard {
 				members = append(members, member{key: "path", value: stringNode("media/" + found.sha256)})
 			}
 			for index := range object.members {
@@ -135,7 +143,7 @@ func textBlock(blockType, text string) *node {
 
 // str redacts one string value. ok is false when it is unchanged.
 func (r *redactor) str(value, key string, parent *node) (string, bool) {
-	if value == "" || strings.HasPrefix(value, MarkerPrefix) || (r.store != nil && strings.HasPrefix(value, "agentd-media:")) {
+	if value == "" || strings.HasPrefix(value, MarkerPrefix) || strings.HasPrefix(value, DiscardedPrefix) || (r.store != nil && strings.HasPrefix(value, "agentd-media:")) {
 		return value, false
 	}
 	if key == "base64" {

@@ -55,6 +55,8 @@ type purgeSessionReport struct {
 	Records   durable.PurgeCounts        `json:"records"`
 	Files     []purgedPath               `json:"files"`
 	Runtime   runtime.SessionPurgeReport `json:"runtime"`
+	// DiscardMedia says the session's media was already deleted when it ended.
+	DiscardMedia bool `json:"discard_media,omitempty"`
 }
 
 type purgeResponse struct {
@@ -317,6 +319,7 @@ func (s *Server) purgeOne(ctx context.Context, purger durable.SessionPurger, id 
 		report.Status, report.Error = purgeStatusFailed, err.Error()
 		return report
 	}
+	report.DiscardMedia = discardsMedia(stored)
 	if !stored.State.Terminal() || s.nativeSession(id) != nil || s.legacySessionLive(id) {
 		report.Status, report.Error = purgeStatusConflict, "session is live; cancel or wait for it before purging"
 		return report

@@ -156,7 +156,13 @@ type ContainerLifecycleCapabilities struct {
 
 // Capabilities is the v1 compatibility handshake a caller checks before
 // submitting paid work.
+type SessionMediaCapabilities struct {
+	Storage      string `json:"storage"`
+	DiscardMedia bool   `json:"discard_media"`
+}
+
 type Capabilities struct {
+	SessionMedia            SessionMediaCapabilities       `json:"session_media"`
 	AgentDVersion           string                         `json:"agentd_version"`
 	CommitHash              string                         `json:"commit_hash"`
 	APIVersions             []string                       `json:"api_versions"`

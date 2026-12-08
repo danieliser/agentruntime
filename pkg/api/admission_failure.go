@@ -181,6 +181,7 @@ func (s *Server) settleAdmittedSession(ctx context.Context, sessionID string, st
 		generationTo = durable.GenerationIndeterminate
 	}
 	exitCode := -1
+	filesDiscarded := s.discardSessionFiles(stored)
 	result, err := s.durableStore.FinalizeSession(ctx, durable.FinalizeSessionParams{
 		From: stored.State, GenerationFrom: generation.State, GenerationTo: generationTo,
 		Receipt: durable.TerminalReceipt{
@@ -193,6 +194,10 @@ func (s *Server) settleAdmittedSession(ctx context.Context, sessionID string, st
 		return durable.Session{}, err
 	}
 	s.releaseEphemeralSession(result.Session)
+	if discardsMedia(result.Session) {
+		s.releaseTerminalContainer(result.Session)
+		s.finishMediaDiscard(result.Session, filesDiscarded)
+	}
 	return result.Session, nil
 }
 

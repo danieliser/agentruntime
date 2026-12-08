@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -121,6 +122,9 @@ type SessionPurgeReport struct {
 type StoppedContainerPruner interface {
 	PruneStoppedContainers(ctx context.Context, finishedBefore time.Time) (int, error)
 }
+
+// ErrProviderStateMissing reports an export of a volume that does not exist.
+var ErrProviderStateMissing = errors.New("provider state volume does not exist")
 
 // PortableProviderState moves only the provider's resumable conversation
 // directory between a named volume and a caller-owned tar stream.

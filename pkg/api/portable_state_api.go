@@ -165,7 +165,7 @@ func (s *Server) createPortableResumeState(ctx context.Context, sessionID string
 	exporter := func(exportCtx context.Context, writer io.Writer) error {
 		return driver.ExportProviderState(exportCtx, stored.Agent, "agentruntime-vol-"+rootID, writer)
 	}
-	if !s.persistMedia {
+	if !s.persistMedia || discardsMedia(stored) {
 		exporter = redactingTarExporter(exporter)
 	}
 	id, manifest, err := s.resumeStates.Export(ctx, manifest, exporter)

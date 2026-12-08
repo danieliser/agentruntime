@@ -157,6 +157,12 @@ func (s *Server) handleV1DownloadMedia(c *gin.Context) {
 		writeDurableError(c, durable.NewError(durable.CodeInvalidArgument, "session_files", "invalid SHA-256 digest", nil))
 		return
 	}
+	if s.durableStore != nil {
+		if stored, err := s.durableStore.GetSession(c.Request.Context(), c.Param("id")); err == nil && discardsMedia(stored) {
+			writeDurableError(c, durable.NewError(durable.CodeNotFound, "session_files", "media was discarded: this session set discard_media", nil))
+			return
+		}
+	}
 	s.serveSessionFile(c, "media", digest)
 }
 

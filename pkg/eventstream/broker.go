@@ -85,6 +85,8 @@ type Broker struct {
 	// The default (false) stores markers instead; see pkg/mediaredact.
 	persistMedia bool
 	mediaDataDir string
+	// discards caches, per session, whether its request set discard_media.
+	discards map[string]bool
 
 	// afterCommit is a fault-injection seam used to prove recovery from the
 	// append/publish crash boundary.
@@ -135,9 +137,49 @@ func (broker *Broker) SetMediaDirectory(dataDir string) {
 	broker.mediaDataDir = dataDir
 }
 
+// discardsMedia reads the session's admitted request, so the choice survives a
+// daemon restart without any extra state.
+func (broker *Broker) discardsMedia(sessionID string) (bool, error) {
+	broker.mu.Lock()
+	discard, known := broker.discards[sessionID]
+	broker.mu.Unlock()
+	if known {
+		return discard, nil
+	}
+	stored, err := broker.store.GetSession(context.Background(), sessionID)
+	if durable.IsCode(err, durable.CodeNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var manifest struct {
+		DiscardMedia bool `json:"discard_media"`
+	}
+	_ = json.Unmarshal(stored.RequestManifest, &manifest)
+	broker.mu.Lock()
+	if broker.discards == nil {
+		broker.discards = make(map[string]bool)
+	}
+	broker.discards[sessionID] = manifest.DiscardMedia
+	broker.mu.Unlock()
+	return manifest.DiscardMedia, nil
+}
+
 // storedBytes is the form of raw that may be persisted.
 func (broker *Broker) storedBytes(sessionID string, raw []byte) ([]byte, error) {
 	if broker.persistMedia {
+		discard, err := broker.discardsMedia(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if discard {
+			if broker.mediaDataDir == "" {
+				out, _ := mediaredact.Discarded(raw)
+				return out, nil
+			}
+			return mediaredact.Discard(raw, broker.mediaDataDir, sessionID)
+		}
 		if broker.mediaDataDir != "" {
 			return mediaredact.Externalize(raw, broker.mediaDataDir, sessionID)
 		}
@@ -155,6 +197,10 @@ func sameStoredRecord(stored, incoming []byte) bool {
 	redacted, changed := mediaredact.Record(incoming)
 	if changed && bytes.Equal(stored, redacted) {
 		return true
+	}
+	if bytes.Contains(stored, []byte(mediaredact.DiscardedSourceType)) || bytes.Contains(stored, []byte(mediaredact.DiscardedPrefix)) {
+		discarded, changed := mediaredact.Discarded(incoming)
+		return changed && bytes.Equal(stored, discarded)
 	}
 	if !bytes.Contains(stored, []byte("agentd_media")) && !bytes.Contains(stored, []byte("agentd-media:")) {
 		return false
@@ -343,6 +389,10 @@ func (broker *Broker) IngestOutput(ctx context.Context, params OutputParams) (du
 	outputRaw := params.Raw
 	if !broker.persistMedia {
 		outputRaw, _ = mediaredact.Record(params.Raw)
+	} else if discard, err := broker.discardsMedia(params.SessionID); err != nil {
+		return durable.Event{}, err
+	} else if discard {
+		outputRaw, _ = mediaredact.Discarded(params.Raw)
 	}
 	digest := sha256.Sum256(outputRaw)
 	hash := "sha256:" + hex.EncodeToString(digest[:])
@@ -586,6 +636,7 @@ func (broker *Broker) Forget(sessionID string) {
 	broker.mu.Lock()
 	state := broker.state[sessionID]
 	delete(broker.state, sessionID)
+	delete(broker.discards, sessionID)
 	broker.mu.Unlock()
 	if state == nil {
 		return

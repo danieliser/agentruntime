@@ -18,6 +18,7 @@ type diagnosticLog struct {
 	redactions   []string
 	persistMedia bool
 	dataDir      string
+	discard      bool
 }
 
 // redactProviderHomes replaces media in the provider homes AgentD made for a
@@ -70,7 +71,13 @@ func (log diagnosticLog) options(sessionID string) []session.LogWriterOption {
 		session.WithDiagnosticRedactions(log.redactions...),
 		session.WithPersistMedia(log.persistMedia),
 	}
-	if log.persistMedia && log.dataDir != "" {
+	switch {
+	case log.persistMedia && log.discard:
+		options = append(options, session.WithMediaTransform(func(raw []byte) ([]byte, error) {
+			out, _ := mediaredact.Discarded(raw)
+			return out, nil
+		}))
+	case log.persistMedia && log.dataDir != "":
 		options = append(options, session.WithMediaTransform(func(raw []byte) ([]byte, error) {
 			out, err := mediaredact.Externalize(raw, log.dataDir, sessionID)
 			if err != nil {
@@ -84,7 +91,7 @@ func (log diagnosticLog) options(sessionID string) []session.LogWriterOption {
 
 // diagnosticLog returns the mirror settings for a session request.
 func (s *Server) diagnosticLog(request SessionRequest) diagnosticLog {
-	return diagnosticLog{redactions: s.sessionDiagnosticRedactions(request), persistMedia: s.persistMedia, dataDir: s.dataDir}
+	return diagnosticLog{redactions: s.sessionDiagnosticRedactions(request), persistMedia: s.persistMedia, dataDir: s.dataDir, discard: request.DiscardMedia}
 }
 
 // sessionDiagnosticRedactions adds daemon-supplied provider secrets, which are

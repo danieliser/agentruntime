@@ -79,6 +79,7 @@ func (s *Server) RestoreRecoveredSessions(recovered []*session.Session, confirme
 	s.reconcileGenerationlessAdmissions(confirmedRuntimes)
 	s.reconcileMissingGenerations(discovered, confirmedRuntimes)
 	s.reconcileTerminalRetention(confirmedRuntimes)
+	s.sweepDiscardedMedia(context.Background())
 }
 
 // discardRecoveredTerminalSession handles the normal crash window where the

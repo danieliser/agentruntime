@@ -11,6 +11,7 @@ import (
 
 	"github.com/danieliser/agentruntime/pkg/durable"
 	"github.com/danieliser/agentruntime/pkg/eventstream"
+	"github.com/danieliser/agentruntime/pkg/mediaredact"
 	"github.com/danieliser/agentruntime/pkg/nativeprotocol"
 	"github.com/danieliser/agentruntime/pkg/runtime"
 	"github.com/danieliser/agentruntime/pkg/session"
@@ -128,7 +129,12 @@ func AttachNativeSessionIO(
 					if collector != nil && structuredErr == nil {
 						structuredErr = collector.Observe(event.Type, event.Payload)
 					}
-					line := append(append([]byte(nil), record.Raw...), '\n')
+					kept := record.Raw
+					if diagnostics.discard {
+						// The replay buffer and log outlive the turn.
+						kept, _ = mediaredact.Discarded(kept)
+					}
+					line := append(append([]byte(nil), kept...), '\n')
 					if _, err := drainTarget.Write(line); err != nil {
 						log.Printf("[session %s] diagnostic output write failed: %v", sess.ID, err)
 					}

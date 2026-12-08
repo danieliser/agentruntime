@@ -713,6 +713,28 @@ The setting applies going forward. Backups, existing data, agent-written
 outputs, and provider state outside the daemon's control keep their contents.
 The offline `-redact-existing-media` command was removed in 2.6.5.
 
+### Discarding one session's media
+
+`agentctl run --runtime docker --discard-media` (API field `discard_media`, off
+by default) keeps that session's media only while it runs. The agent can read it
+through `AGENTD_MEDIA_DIR` and later turns of a live session work as usual.
+Events and diagnostic logs name each payload's SHA-256 with an
+`agentd_discarded` or `agentd-discarded:` marker, and the media route returns 404.
+
+When the session ends (completed, failed, cancelled, timed out or lost) AgentD
+deletes its media directory, media files in its outputs, media in the managed
+provider home and in the Docker provider-state volume, and the container. A
+transcript or volume that cannot be cleaned is deleted, so that session cannot
+resume. A completed session can still take a prompt, but the model sees text
+placeholders instead of the earlier media.
+
+It applies to Claude and Codex, not to the local runtime (those providers write
+transcripts AgentD does not own), and not to sessions created from
+`resume_session` or `resume_state_id`. A discard session cannot be the source of
+`resume_session`. The `--cwd` workspace and other mounts you supply are yours
+and are not touched. `GET /api/v1/capabilities` reports support under
+`session_media`.
+
 ## Session retention and purge
 
 Automatic retention is disabled by default. Set a maximum age, maximum size,

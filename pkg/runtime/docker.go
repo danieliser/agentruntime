@@ -338,6 +338,9 @@ func (r *DockerRuntime) ExportProviderState(ctx context.Context, agent, volumeNa
 		return fmt.Errorf("export provider state: safe volume name and writer are required")
 	}
 	if _, err := dockerOutputHost(ctx, r.cfg.Host, "volume", "inspect", volumeName); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such volume") {
+			err = errors.Join(ErrProviderStateMissing, err)
+		}
 		return fmt.Errorf("export provider state: volume %q is unavailable: %w", volumeName, err)
 	}
 	image, err := r.portableProviderImage(agent)
