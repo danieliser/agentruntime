@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -90,7 +91,7 @@ func waitStart(ctx context.Context, c *Context, session string, store CursorStor
 		start = cursor
 	}
 	state := durable.SessionState(view.State)
-	reason := ""
+	reason, approvalNote := "", ""
 	switch {
 	case state.Terminal() && !controlPending && contains(reasons, "done"):
 		reason = "done"
@@ -99,13 +100,14 @@ func waitStart(ctx context.Context, c *Context, session string, store CursorStor
 	case !state.Terminal() && contains(reasons, "approval"):
 		if list, e := approvals(c, session); e == nil && len(list.Approvals) > 0 {
 			reason = "approval"
+			approvalNote = "waiting for approval" + firstApprovalExpiry(list)
 		}
 	}
 	if reason != "" {
 		kind := "session." + view.State
 		summary := "already " + view.State
 		if reason == "approval" {
-			kind, summary = "control.approval.request", "waiting for approval"
+			kind, summary = "control.approval.request", approvalNote
 		}
 		notice := waitNotice{Sequence: view.LastSequence, Type: kind, Reason: reason, Summary: summary}
 		if err = WriteOutput(c.Out, c.Config, notice, kind+": "+summary); err != nil {
@@ -142,4 +144,22 @@ func getSessionWithRetry(ctx context.Context, c *Context, session string) (*agen
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+// firstApprovalExpiry names when the soonest pending approval expires, for
+// daemons that report it.
+func firstApprovalExpiry(list approvalList) string {
+	var soonest time.Time
+	for _, raw := range list.Approvals {
+		var item struct {
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+		if json.Unmarshal(raw, &item) == nil && !item.ExpiresAt.IsZero() && (soonest.IsZero() || item.ExpiresAt.Before(soonest)) {
+			soonest = item.ExpiresAt
+		}
+	}
+	if soonest.IsZero() {
+		return ""
+	}
+	return " (expires " + soonest.UTC().Format(time.RFC3339) + ")"
 }

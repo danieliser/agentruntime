@@ -108,6 +108,11 @@ func summarizeEvents(events []streamEvent, raw bool) string {
 			fmt.Fprintf(&b, "[sub:%s] %s\n", p.SubagentPath, summary)
 			continue
 		}
+		if text := approvalText(e); text != "" {
+			endLine()
+			fmt.Fprintf(&b, "[%s %s]\n", e.Type, text)
+			continue
+		}
 		switch e.Type {
 		case "content.delta":
 			if p.Text != "" {
@@ -225,7 +230,10 @@ func matchingReason(e streamEvent) string {
 		return "error"
 	case e.Type == "turn.completed" || strings.HasPrefix(e.Type, "turn.") && strings.HasSuffix(e.Type, ".ended"):
 		return "turn_end"
-	case e.Type == "control.approval.request":
+	case e.Type == "approval.requested":
+		return "approval"
+	case e.Type == "control.approval.request" && isProviderApprovalRequest(e):
+		// Older daemons have no approval.requested; a newer one sends both.
 		return "approval"
 	case strings.HasPrefix(e.Type, "error."):
 		return "error"
@@ -235,6 +243,9 @@ func matchingReason(e streamEvent) string {
 	return ""
 }
 func summarySuffix(e streamEvent) string {
+	if text := approvalText(e); text != "" {
+		return ": " + text
+	}
 	var p struct {
 		Text    string `json:"text"`
 		Message string `json:"message"`
