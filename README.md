@@ -107,6 +107,15 @@ providers, and qualified Codex and Claude versions also support local execution.
 provider permission controls, not the managed research execution-policy boundary.
 Both providers expose pending approvals in restricted mode.
 
+A pending approval waits 5 minutes, then AgentD declines it. Set
+`approval_timeout` on the session (for example `"2h"`, 1s to 24h, no longer
+than the session `timeout`) or change the daemon default with
+`--approval-timeout` / `AGENTD_APPROVAL_TIMEOUT`. The session event stream
+records `approval.requested`, `approval.resolved`, `approval.expired` and
+`approval.cancelled`, so clients can follow approvals from `GET /events` or the
+WebSocket instead of polling. A decision on an expired approval is refused with
+`approval_expired`. See [Native tool consent](docs/execution-policy.md#native-tool-consent).
+
 ### Provider permissions
 
 Local restricted coding with a confined shell is available for Codex on macOS;
