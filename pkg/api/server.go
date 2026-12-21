@@ -67,7 +67,9 @@ type Server struct {
 	// persistMedia stores image, audio and document payloads as received.
 	// False (the default) stores markers; see pkg/mediaredact.
 	persistMedia bool
-	purgeMu      sync.RWMutex // purge holds it; spawns that resume a session hold it shared
+	// approvalTimeout is the daemon default for SessionRequest.ApprovalTimeout.
+	approvalTimeout time.Duration
+	purgeMu         sync.RWMutex // purge holds it; spawns that resume a session hold it shared
 
 	// Chat subsystem (named persistent chats).
 	chatRegistry *chat.Registry
@@ -157,6 +159,10 @@ type ServerConfig struct {
 	// The daemon passes false only when redaction is enabled. The broker
 	// is configured separately.
 	PersistMedia bool
+
+	// ApprovalTimeout is how long provider approvals stay pending in sessions
+	// that do not set approval_timeout. Zero means 5 minutes.
+	ApprovalTimeout time.Duration
 
 	// RuntimeProbeInterval controls passive runtime readiness refreshes.
 	// Zero uses the production default.
@@ -274,6 +280,7 @@ func NewServer(sessions *session.Manager, rt runtime.Runtime, agents *agent.Regi
 		s.observers = cfgs[0].ObserverService
 		s.cliUpdates = cfgs[0].CLIUpdates
 		s.persistMedia = cfgs[0].PersistMedia
+		s.approvalTimeout = cfgs[0].ApprovalTimeout
 	}
 	s.readiness = newRuntimeReadinessMonitor(runtimes, configuredRuntimeReadiness(cfgs...))
 

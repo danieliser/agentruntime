@@ -353,8 +353,9 @@ func (transport *StreamTransport) readStream(reader io.ReadCloser, stream Stream
 		raw := append([]byte(nil), scanner.Bytes()...)
 		superseded := false
 		var approval *PendingApproval
+		var ended *ApprovalOutcome
 		if stream == StreamProviderStdout {
-			approval = transport.observeApproval(raw)
+			approval, ended = transport.observeApproval(raw)
 			if transport.adapter.Provider() == ProviderCodex {
 				transport.deliverCodexResponse(raw)
 			}
@@ -376,7 +377,7 @@ func (transport *StreamTransport) readStream(reader io.ReadCloser, stream Stream
 		}
 		target <- Record{
 			RuntimeName: transport.recovery.RuntimeName, Provider: transport.adapter.Provider(), Stream: stream, Ordinal: ordinal,
-			Timestamp: time.Now().UTC().Round(0), Raw: raw, SupersededBySteer: superseded, Approval: approval,
+			Timestamp: time.Now().UTC().Round(0), Raw: raw, SupersededBySteer: superseded, Approval: approval, ApprovalEnded: ended,
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -394,7 +395,6 @@ func (transport *StreamTransport) waitForExit() {
 	close(transport.approvalStop)
 	transport.approvalWorkers.Wait()
 	transport.readers.Wait()
-	transport.cancelPendingApprovals()
 	transport.mu.Lock()
 	if transport.readErr != nil {
 		exit.Err = errors.Join(exit.Err, transport.readErr)

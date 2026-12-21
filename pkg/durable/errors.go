@@ -29,6 +29,9 @@ const (
 	CodeStructuredOutputUnsupported ErrorCode = "structured_output_unsupported"
 	CodeStructuredOutputInvalid     ErrorCode = "structured_output_invalid"
 	CodeStructuredOutputTooLarge    ErrorCode = "structured_output_too_large"
+	// CodeApprovalExpired refuses a decision on an approval AgentD already
+	// declined because nobody answered in time.
+	CodeApprovalExpired ErrorCode = "approval_expired"
 )
 
 // Error is the common structured error returned by durable stores.

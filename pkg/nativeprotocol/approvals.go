@@ -91,9 +91,10 @@ func (tr *StreamTransport) reportApproval(outcome ApprovalOutcome) {
 }
 
 // observeApproval registers a provider approval request and returns it when it
-// is new. A provider withdrawal of a pending request removes it and reports
-// a cancellation; nothing is written to the provider for it.
-func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
+// is new. A provider withdrawal of a pending request removes it and returns
+// the cancellation; nothing is written to the provider for it. Both travel on
+// the record that caused them, so they are stored after that record.
+func (tr *StreamTransport) observeApproval(raw []byte) (*PendingApproval, *ApprovalOutcome) {
 	var env struct {
 		ID        json.RawMessage `json:"id"`
 		Method    string          `json:"method"`
@@ -103,7 +104,7 @@ func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
 		Request   json.RawMessage `json:"request"`
 	}
 	if json.Unmarshal(raw, &env) != nil {
-		return nil
+		return nil, nil
 	}
 	if withdrawn := tr.withdrawnApproval(env.Type, env.Method, env.RequestID, env.Params); withdrawn != "" {
 		tr.mu.Lock()
@@ -112,10 +113,10 @@ func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
 			delete(tr.approvals, withdrawn)
 		}
 		tr.mu.Unlock()
-		if ok {
-			tr.reportApproval(ApprovalOutcome{Approval: p, Phase: ApprovalPhaseCancelled, Reason: "provider_withdrew"})
+		if !ok {
+			return nil, nil
 		}
-		return nil
+		return nil, &ApprovalOutcome{Approval: p, Phase: ApprovalPhaseCancelled, Reason: "provider_withdrew", At: time.Now().UTC()}
 	}
 	tr.mu.RLock()
 	timeout := tr.approvalTimeout
@@ -127,13 +128,13 @@ func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
 	p := PendingApproval{RequestID: env.ID, Method: env.Method, Params: env.Params, RequestedAt: now, ExpiresAt: now.Add(timeout), Timeout: timeout.String()}
 	if tr.adapter.Provider() == ProviderClaude {
 		if env.Type != "control_request" {
-			return nil
+			return nil, nil
 		}
 		var req struct {
 			Subtype string `json:"subtype"`
 		}
 		if json.Unmarshal(env.Request, &req) != nil || req.Subtype != "can_use_tool" {
-			return nil
+			return nil, nil
 		}
 		p.RequestID = env.RequestID
 		p.Method = "can_use_tool"
@@ -141,7 +142,7 @@ func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
 		p.CanAccept = true
 	} else {
 		if env.Method != "item/commandExecution/requestApproval" && env.Method != "item/fileChange/requestApproval" && env.Method != "mcpServer/elicitation/request" && env.Method != "item/permissions/requestApproval" {
-			return nil
+			return nil, nil
 		}
 		p.CanAccept = env.Method == "item/commandExecution/requestApproval" || env.Method == "item/fileChange/requestApproval" ||
 			(env.Method == "mcpServer/elicitation/request" && isEmptyCodexToolConsent(env.Params))
@@ -151,7 +152,7 @@ func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
 	}
 	key := approvalKey(p.RequestID)
 	if key == "" {
-		return nil
+		return nil, nil
 	}
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -159,10 +160,10 @@ func (tr *StreamTransport) observeApproval(raw []byte) *PendingApproval {
 		tr.approvals = make(map[string]PendingApproval)
 	}
 	if _, exists := tr.approvals[key]; exists {
-		return nil
+		return nil, nil
 	}
 	tr.approvals[key] = p
-	return &p
+	return &p, nil
 }
 
 // withdrawnApproval returns the key of a request the provider no longer needs
@@ -186,9 +187,11 @@ func (tr *StreamTransport) withdrawnApproval(kind, method string, requestID, par
 	return approvalKey(resolved.RequestID)
 }
 
-// cancelPendingApprovals ends every approval still pending when the provider
-// process is gone. Nothing can answer them any more.
-func (tr *StreamTransport) cancelPendingApprovals() {
+// CancelPendingApprovals reports every approval still pending as cancelled
+// with reason "session_ended" and forgets it. The owner calls it once the
+// provider process is gone and its records are stored; nothing can answer
+// those requests any more.
+func (tr *StreamTransport) CancelPendingApprovals() {
 	tr.mu.Lock()
 	ended := make([]PendingApproval, 0, len(tr.approvals))
 	for key, p := range tr.approvals {

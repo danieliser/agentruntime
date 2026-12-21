@@ -29,7 +29,7 @@ func (l *outcomeLog) all() []ApprovalOutcome {
 func TestApprovalDefaultTimeoutUnchanged(t *testing.T) {
 	tr, _ := approvalTransport(t, ProviderCodex)
 	before := time.Now()
-	created := tr.observeApproval([]byte(`{"id":7,"method":"item/commandExecution/requestApproval","params":{"command":"ls"}}`))
+	created, _ := tr.observeApproval([]byte(`{"id":7,"method":"item/commandExecution/requestApproval","params":{"command":"ls"}}`))
 	if created == nil {
 		t.Fatal("new approval not reported")
 	}
@@ -42,7 +42,7 @@ func TestApprovalDefaultTimeoutUnchanged(t *testing.T) {
 	if created.Timeout != "5m0s" || created.RequestedAt.IsZero() {
 		t.Fatalf("timeout %q requested_at %s", created.Timeout, created.RequestedAt)
 	}
-	if again := tr.observeApproval([]byte(`{"id":7,"method":"item/commandExecution/requestApproval","params":{"command":"ls"}}`)); again != nil {
+	if again, _ := tr.observeApproval([]byte(`{"id":7,"method":"item/commandExecution/requestApproval","params":{"command":"ls"}}`)); again != nil {
 		t.Fatal("re-observed approval reported as new")
 	}
 }
@@ -50,7 +50,7 @@ func TestApprovalDefaultTimeoutUnchanged(t *testing.T) {
 func TestApprovalConfiguredTimeoutHonoured(t *testing.T) {
 	tr, _ := approvalTransport(t, ProviderClaude)
 	tr.ConfigureApprovals(2*time.Hour, nil)
-	created := tr.observeApproval([]byte(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`))
+	created, _ := tr.observeApproval([]byte(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`))
 	if created == nil || created.ExpiresAt.Sub(created.RequestedAt) != 2*time.Hour || created.Timeout != "2h0m0s" {
 		t.Fatalf("configured timeout ignored: %+v", created)
 	}
@@ -79,7 +79,7 @@ func TestApprovalExpiryReportsOutcomeAfterDecline(t *testing.T) {
 	}
 }
 
-func TestProviderWithdrawalCancelsApproval(t *testing.T) {
+func TestProviderWithdrawalTravelsOnItsRecord(t *testing.T) {
 	for _, test := range []struct {
 		provider Provider
 		request  string
@@ -90,23 +90,19 @@ func TestProviderWithdrawalCancelsApproval(t *testing.T) {
 		{ProviderCodex, `{"id":9,"method":"item/commandExecution/requestApproval","params":{}}`, `{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":9}}`, `9`},
 	} {
 		tr, w := approvalTransport(t, test.provider)
-		log := &outcomeLog{}
-		tr.ConfigureApprovals(time.Minute, log.observe)
 		tr.observeApproval([]byte(test.request))
-		tr.observeApproval([]byte(test.withdraw))
+		_, ended := tr.observeApproval([]byte(test.withdraw))
 		if len(tr.PendingApprovals()) != 0 {
 			t.Fatalf("%s: withdrawn approval still pending", test.provider)
 		}
-		got := log.all()
-		if len(got) != 1 || got[0].Phase != ApprovalPhaseCancelled || got[0].Reason != "provider_withdrew" || string(got[0].Approval.RequestID) != test.id {
-			t.Fatalf("%s: outcomes %+v", test.provider, got)
+		if ended == nil || ended.Phase != ApprovalPhaseCancelled || ended.Reason != "provider_withdrew" || string(ended.Approval.RequestID) != test.id {
+			t.Fatalf("%s: outcome %+v", test.provider, ended)
 		}
 		if w.Len() != 0 {
 			t.Fatalf("%s: wrote to provider after withdrawal: %s", test.provider, w.String())
 		}
 		// A withdrawal of an unknown or already-answered request reports nothing.
-		tr.observeApproval([]byte(test.withdraw))
-		if len(log.all()) != 1 {
+		if _, again := tr.observeApproval([]byte(test.withdraw)); again != nil {
 			t.Fatalf("%s: repeated withdrawal reported", test.provider)
 		}
 	}
@@ -143,6 +139,11 @@ func TestSessionEndCancelsPendingApprovals(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("transport did not exit")
 	}
+	if len(log.all()) != 0 {
+		t.Fatal("cancelled before the owner stored the records")
+	}
+	tr.CancelPendingApprovals()
+	tr.CancelPendingApprovals()
 	got := log.all()
 	if len(got) != 1 || got[0].Phase != ApprovalPhaseCancelled || got[0].Reason != "session_ended" {
 		t.Fatalf("outcomes %+v", got)
