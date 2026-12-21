@@ -86,6 +86,9 @@ type Record struct {
 	Raw         []byte
 	// Set only by transport after a complete local steer write; never from provider JSON.
 	SupersededBySteer bool
+	// Approval is set by transport when this record opened a new pending
+	// approval. It describes AgentD's clock, not provider data.
+	Approval *PendingApproval
 }
 
 // Exit is the process-level terminal result.

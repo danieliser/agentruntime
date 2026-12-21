@@ -37,6 +37,8 @@ type StreamTransport struct {
 	outputSchema           json.RawMessage
 	pending                map[string]chan codexRPCResponse
 	approvals              map[string]PendingApproval
+	approvalTimeout        time.Duration
+	approvalObserver       func(ApprovalOutcome)
 
 	approvalStop    chan struct{}
 	approvalWorkers sync.WaitGroup
@@ -350,8 +352,9 @@ func (transport *StreamTransport) readStream(reader io.ReadCloser, stream Stream
 		ordinal++
 		raw := append([]byte(nil), scanner.Bytes()...)
 		superseded := false
+		var approval *PendingApproval
 		if stream == StreamProviderStdout {
-			transport.observeApproval(raw)
+			approval = transport.observeApproval(raw)
 			if transport.adapter.Provider() == ProviderCodex {
 				transport.deliverCodexResponse(raw)
 			}
@@ -373,7 +376,7 @@ func (transport *StreamTransport) readStream(reader io.ReadCloser, stream Stream
 		}
 		target <- Record{
 			RuntimeName: transport.recovery.RuntimeName, Provider: transport.adapter.Provider(), Stream: stream, Ordinal: ordinal,
-			Timestamp: time.Now().UTC().Round(0), Raw: raw, SupersededBySteer: superseded,
+			Timestamp: time.Now().UTC().Round(0), Raw: raw, SupersededBySteer: superseded, Approval: approval,
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -391,6 +394,7 @@ func (transport *StreamTransport) waitForExit() {
 	close(transport.approvalStop)
 	transport.approvalWorkers.Wait()
 	transport.readers.Wait()
+	transport.cancelPendingApprovals()
 	transport.mu.Lock()
 	if transport.readErr != nil {
 		exit.Err = errors.Join(exit.Err, transport.readErr)
