@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/danieliser/agentruntime/pkg/durable"
 	"github.com/danieliser/agentruntime/pkg/nativeprotocol"
 )
 
@@ -65,4 +66,17 @@ func (s *Server) storedApprovalTimeout(request SessionRequest) time.Duration {
 		return s.defaultApprovalTimeout()
 	}
 	return timeout
+}
+
+func (s *Server) approvalCapabilities() approvalCapabilities {
+	return approvalCapabilities{
+		RequestField:   "approval_timeout",
+		DefaultTimeout: s.defaultApprovalTimeout().String(),
+		MinimumTimeout: MinApprovalTimeout.String(),
+		MaximumTimeout: MaxApprovalTimeout.String(),
+		BoundedBy:      "timeout",
+		Events:         []string{"approval.requested", "approval.resolved", "approval.expired", "approval.cancelled"},
+		ExpiredCode:    string(durable.CodeApprovalExpired),
+		DecisionActor:  true,
+	}
 }

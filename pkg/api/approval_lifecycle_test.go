@@ -277,3 +277,42 @@ func TestResolveApprovalTimeout(t *testing.T) {
 		t.Fatal("daemon default above the maximum accepted")
 	}
 }
+
+func TestApprovalCapabilitiesReportDaemonDefault(t *testing.T) {
+	for _, test := range []struct {
+		daemon time.Duration
+		want   string
+	}{{0, "5m0s"}, {90 * time.Minute, "1h30m0s"}} {
+		base, _ := newApprovalTestServer(t, answerThenFinish, ServerConfig{ApprovalTimeout: test.daemon})
+		response, err := http.Get(base + "/api/v1/capabilities")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var capabilities struct {
+			Data v1Capabilities `json:"data"`
+		}
+		decodeJSON(t, response.Body, &capabilities)
+		response.Body.Close()
+		got := capabilities.Data.Approvals
+		if got.DefaultTimeout != test.want || got.MaximumTimeout != "24h0m0s" || got.MinimumTimeout != "1s" || got.RequestField != "approval_timeout" ||
+			got.ExpiredCode != "approval_expired" || len(got.Events) != 4 {
+			t.Fatalf("daemon %s: approvals capabilities %+v", test.daemon, got)
+		}
+	}
+}
+
+func TestDaemonDefaultApprovalTimeoutApplies(t *testing.T) {
+	base, store := newApprovalTestServer(t, answerThenFinish, ServerConfig{ApprovalTimeout: 3 * time.Minute})
+	id, status, body := createApprovalSession(t, base, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("create %d %s", status, body)
+	}
+	waitForEventType(t, store, id, "approval.requested", 1)
+	_, events := approvalTimeline(t, replayEvents(t, base, id))
+	if requested := decodePayload(t, events["approval.requested"]); requested.Timeout != "3m0s" {
+		t.Fatalf("daemon default ignored: %s", events["approval.requested"].Payload)
+	}
+	decision := postV1Control(t, base, id, "approvals", map[string]any{"request_id": "r1", "decision": "accept", "idempotency_key": "ok"})
+	decision.Body.Close()
+	waitForDurableTerminal(t, store, id)
+}

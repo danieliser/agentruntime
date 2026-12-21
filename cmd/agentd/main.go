@@ -71,6 +71,7 @@ func main() {
 	cliPin := flag.String("cli-pin", "", "Keep the Dockerfile version for these CLIs (claude-code, codex, or all)")
 	cliUpdateInterval := flag.Duration("cli-update-interval", cliupdate.DefaultInterval, "How often to check for newer CLIs")
 	redactMediaFlag := redactMediaOption(flag.CommandLine)
+	approvalTimeoutFlag := approvalTimeoutOption(flag.CommandLine)
 	retentionFlags := retentionOptions(flag.CommandLine)
 	flag.Parse()
 
@@ -103,6 +104,10 @@ func main() {
 	redactMedia, err := configuredRedactMedia(*redactMediaFlag)
 	if err != nil {
 		log.Fatalf("invalid media redaction configuration: %v", err)
+	}
+	approvalTimeout, err := configuredApprovalTimeout(*approvalTimeoutFlag)
+	if err != nil {
+		log.Fatalf("invalid approval timeout configuration: %v", err)
 	}
 	retention, err := configuredRetention(*retentionFlags)
 	if err != nil {
@@ -277,6 +282,7 @@ func main() {
 		ObserverService: traceObservers,
 		CLIUpdates:      cliUpdateStatus(cliUpdater),
 		PersistMedia:    !redactMedia,
+		ApprovalTimeout: approvalTimeout,
 	})
 	srv.RestoreRecoveredSessions(recoveredSessions, recoveredRuntimes...)
 	if err := durableStore.CheckIntegrity(context.Background()); err != nil {

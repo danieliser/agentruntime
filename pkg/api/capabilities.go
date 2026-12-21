@@ -126,6 +126,18 @@ type providerPermissionCapabilities struct {
 	EgressDiagnostics              bool                                  `json:"egress_diagnostics"`
 }
 
+// approvalCapabilities reports the approval clock and its lifecycle events.
+type approvalCapabilities struct {
+	RequestField   string   `json:"request_field"`
+	DefaultTimeout string   `json:"default_timeout"`
+	MinimumTimeout string   `json:"minimum_timeout"`
+	MaximumTimeout string   `json:"maximum_timeout"`
+	BoundedBy      string   `json:"bounded_by"`
+	Events         []string `json:"events"`
+	ExpiredCode    string   `json:"expired_code"`
+	DecisionActor  bool     `json:"decision_actor"`
+}
+
 // sessionMediaCapabilities reports how media is stored and whether a request
 // may set discard_media.
 type sessionMediaCapabilities struct {
@@ -158,6 +170,7 @@ type v1Capabilities struct {
 	ContainerLifecycle      containerLifecycleCapabilities `json:"container_lifecycle"`
 	Skills                  skillCapabilities              `json:"skills"`
 	SessionMedia            sessionMediaCapabilities       `json:"session_media"`
+	Approvals               approvalCapabilities           `json:"approvals"`
 	// Models is the default model catalog the dashboard offers per provider.
 	Models map[string]modelcatalog.Provider `json:"models"`
 	// CLIUpdates reports Docker image CLI versions, auto-update and pins.
@@ -264,6 +277,7 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 		PluginAPIVersions:    []string{observer.APIVersion}, Plugins: plugins,
 		ListenerScope: s.listenerScope, Authentication: authentication,
 		SessionMedia: s.sessionMediaCapabilities(),
+		Approvals:    s.approvalCapabilities(),
 		StructuredOutput: structuredOutputCapabilities{
 			Providers: providers, NativeEnforced: true, SchemaHash: "sha256",
 			DefaultMaxBytes: DefaultStructuredOutputMaxBytes, MaximumBytes: MaximumStructuredOutputBytes,
