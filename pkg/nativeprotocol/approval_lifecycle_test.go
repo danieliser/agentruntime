@@ -128,7 +128,7 @@ func TestSessionEndCancelsPendingApprovals(t *testing.T) {
 		if record.Approval == nil || string(record.Approval.RequestID) != "5" {
 			t.Fatalf("record does not carry its new approval: %+v", record.Approval)
 		}
-	case <-time.After(time.Second):
+	case <-hangGuard(t):
 		t.Fatal("no record")
 	}
 	_ = process.stdoutW.Close()
@@ -136,7 +136,7 @@ func TestSessionEndCancelsPendingApprovals(t *testing.T) {
 	process.wait <- Exit{}
 	select {
 	case <-tr.Wait():
-	case <-time.After(time.Second):
+	case <-hangGuard(t):
 		t.Fatal("transport did not exit")
 	}
 	if len(log.all()) != 0 {
@@ -171,4 +171,15 @@ func TestApprovalSummaryIsBounded(t *testing.T) {
 	if codex.Command != "ls -la" || codex.Cwd != "/workspace" || codex.Reason != "needs network" || codex.ItemID != "i1" {
 		t.Fatalf("codex summary %+v", codex)
 	}
+}
+
+// hangGuard fires only when a step that cannot fail to happen hangs. These
+// waits have no timing condition of their own; a short wall-clock guard made
+// them fail on a loaded machine, so the guard is the test's deadline.
+func hangGuard(t *testing.T) <-chan time.Time {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		return time.After(time.Until(deadline) - 5*time.Second)
+	}
+	return time.After(time.Minute)
 }

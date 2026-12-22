@@ -165,6 +165,9 @@ const (
 	CodeEncode          ErrorCode = "encode_failed"
 	CodeDecode          ErrorCode = "decode_failed"
 	CodeTransport       ErrorCode = "transport_failed"
+	// CodeExpired refuses a response to a request whose clock ran out; AgentD
+	// declines it, and nothing was written for the refused response.
+	CodeExpired ErrorCode = "expired"
 )
 
 // Error is returned at native protocol boundaries instead of requiring string

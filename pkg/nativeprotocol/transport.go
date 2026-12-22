@@ -38,7 +38,15 @@ type StreamTransport struct {
 	pending                map[string]chan codexRPCResponse
 	approvals              map[string]PendingApproval
 	approvalTimeout        time.Duration
+	questionTimeout        time.Duration
 	approvalObserver       func(ApprovalOutcome)
+	holdUntilRecorded      bool
+	// endedRequests are restored requests that already ended; a reattached
+	// provider's repeat of them is ignored.
+	endedRequests map[string]struct{}
+	// expiring holds requests the expiry worker claimed whose outcome is not
+	// reported yet.
+	expiring map[string]PendingApproval
 
 	approvalStop    chan struct{}
 	approvalWorkers sync.WaitGroup
