@@ -60,6 +60,15 @@ func (ref *activeNativeSessionRef) Store(active *activeNativeSession) {
 	ref.value.Store(active)
 }
 
+// awaitControls waits for a control (an approval decision, an answer or an
+// input, each bounded by its own write deadline) that holds controlMu.
+func (ref *activeNativeSessionRef) awaitControls() {
+	if active := ref.Load(); active != nil {
+		active.controlMu.Lock()
+		active.controlMu.Unlock()
+	}
+}
+
 func newActiveNativeSession(transport nativeprotocol.Transport) *activeNativeSession {
 	return &activeNativeSession{
 		transport: transport, terminalSettled: make(chan struct{}), finished: make(chan struct{}),

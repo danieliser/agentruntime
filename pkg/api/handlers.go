@@ -94,7 +94,7 @@ func (s *Server) createSession(c *gin.Context, req SessionRequest) {
 	if containerLease.Maintain || containerLease.PortableResume {
 		req.PersistSession = true
 	}
-	approvalTimeout, err := resolveApprovalTimeout(req, s.defaultApprovalTimeout())
+	clocks, err := s.resolveRequestClocks(req)
 	if err != nil {
 		writeDurableError(c, durable.NewError(durable.CodeInvalidArgument, "create_session", err.Error(), nil))
 		return
@@ -397,7 +397,7 @@ func (s *Server) createSession(c *gin.Context, req SessionRequest) {
 		if err := AttachNativeSessionIO(
 			sess, s.logDir, nativeprotocol.Provider(req.Agent), admitted.ActiveGeneration,
 			resumeSessionID, req.Prompt, s.diagnosticLog(req), !req.Interactive && !containerLease.Maintain,
-			false, nativePolicy(req), approvalTimeout, req.StructuredOutput, s.eventBroker,
+			false, nativePolicy(req), clocks.awaiting(&active), req.StructuredOutput, s.eventBroker,
 			func() string {
 				current := active.Load()
 				if current == nil {

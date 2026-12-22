@@ -33,7 +33,7 @@ func AttachNativeSessionIO(
 	stopOnTurnCompletion bool,
 	reconnect bool,
 	policy nativeprotocol.InputPolicy,
-	approvalTimeout time.Duration,
+	clocks requestClocks,
 	structuredOutput *StructuredOutput,
 	broker *eventstream.Broker,
 	terminalReason func() string,
@@ -84,7 +84,10 @@ func AttachNativeSessionIO(
 		RuntimeName: sess.RuntimeName, SessionID: sess.ID, Generation: generation, RuntimeID: runtimeGenerationIdentity(handle, sess.RuntimeName, sess.ID, generation),
 	})
 	recordApprovalOutcome := approvalOutcomeRecorder(broker, sess.ID, generation, provider)
-	transport.ConfigureApprovals(approvalTimeout, recordApprovalOutcome)
+	transport.ConfigureRequests(nativeprotocol.RequestConfig{
+		ApprovalTimeout: clocks.Approval, QuestionTimeout: clocks.Question, Observer: recordApprovalOutcome,
+		HoldUntilRecorded: true, Restored: clocks.Restored,
+	})
 	if err := transport.Start(context.Background()); err != nil {
 		return err
 	}
@@ -133,9 +136,12 @@ func AttachNativeSessionIO(
 						structuredErr = collector.Observe(event.Type, event.Payload)
 					}
 					if record.Approval != nil {
-						if err := recordApproval(context.Background(), broker, sess.ID, generation, provider, *record.Approval, "", nil, record.Timestamp); err != nil {
+						if err := recordApproval(context.Background(), broker, sess.ID, generation, provider, *record.Approval, nil, record.Timestamp); err != nil {
 							log.Printf("[session %s] approval %s request event not recorded: %v", sess.ID, string(record.Approval.RequestID), err)
 						}
+						// Listing and expiry wait for this, so AgentD's events
+						// follow the provider record that opened the request.
+						transport.MarkApprovalRecorded(record.Approval.RequestID)
 					}
 					if record.ApprovalEnded != nil {
 						recordApprovalOutcome(*record.ApprovalEnded)
@@ -184,6 +190,12 @@ func AttachNativeSessionIO(
 		// so already-produced records cannot let a later deadline reclassify it.
 		reason := <-terminalReasons
 		drains.Wait()
+		// The transport is closed, so no new decision can claim a request; one
+		// already claimed records its events before the cancellations and
+		// the terminal event.
+		if clocks.AwaitControls != nil {
+			clocks.AwaitControls()
+		}
 		// Every provider record is stored; requests still open now have no one to answer them.
 		transport.CancelPendingApprovals()
 		ingestMu.Lock()

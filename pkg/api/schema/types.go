@@ -50,6 +50,11 @@ type SessionRequest struct {
 	// before AgentD declines it (duration string, 1s to 24h, at most Timeout).
 	// Omitted uses the daemon default (--approval-timeout, 5m unless set).
 	ApprovalTimeout string `json:"approval_timeout,omitempty" yaml:"approval_timeout,omitempty"`
+	// QuestionTimeout is how long a provider question (Claude AskUserQuestion,
+	// Codex requestUserInput) waits for an answer before AgentD declines it
+	// (duration string, 1s to 24h, at most Timeout). Omitted uses the daemon
+	// --question-timeout when set, otherwise the session's approval timeout.
+	QuestionTimeout string `json:"question_timeout,omitempty" yaml:"question_timeout,omitempty"`
 
 	// Session behavior
 	PTY           bool   `json:"pty,omitempty"            yaml:"pty,omitempty"`            // allocate PTY for interactive agents

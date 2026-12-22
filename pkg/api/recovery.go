@@ -71,6 +71,7 @@ func (s *Server) RestoreRecoveredSessions(recovered []*session.Session, confirme
 		if err := s.restoreDurableNativeSession(sess, *info); err != nil {
 			log.Printf("[session %s] durable recovery failed: %v", sess.ID, err)
 			_ = sess.Handle.Kill()
+			s.closeOrphanedRequests(sess.ID, info.Generation)
 			s.finalizeV1Session(sess.ID, runtime.ExitResult{Code: -1, Err: err}, err)
 			continue
 		}
@@ -307,6 +308,7 @@ func (s *Server) adoptRecoveredStartingGeneration(sess *session.Session, info ru
 }
 
 func (s *Server) recordRecoveredIndeterminate(sessionID string, generation int64, reason string) {
+	s.closeOrphanedRequests(sessionID, generation)
 	err := durable.NewError(durable.CodeIndeterminate, "reconcile_duplicate_generation", reason, nil)
 	if s.eventBroker != nil {
 		_, appendErr := s.eventBroker.IngestTerminal(context.Background(), eventstream.TerminalParams{
@@ -348,6 +350,9 @@ func (s *Server) reconcileMissingGenerations(discovered map[string]struct{}, con
 			log.Printf("[session %s] startup reconciliation generation lookup failed: %v", stored.ID, err)
 			continue
 		}
+		// No provider of this generation is reattached, so nothing can answer
+		// its requests.
+		s.closeOrphanedRequests(stored.ID, generation.Number)
 		if (stored.State == durable.StateStarting && generation.State == durable.GenerationExited) ||
 			strings.HasPrefix(generation.ContainerID, unstartedRuntimeIdentityPrefix) {
 			cause := durable.NewError(durable.CodeIndeterminate, "recover_wake", "wake admission ended without dispatch proof", nil)
@@ -424,10 +429,12 @@ func (s *Server) restoreDurableNativeSession(sess *session.Session, info runtime
 		AgentName: stored.Agent, Request: &manifest,
 	}
 	var active activeNativeSessionRef
+	restoredClocks := s.storedRequestClocks(manifest)
+	restoredClocks.Restored = s.restoredRequests(stored.ID, generation.Number)
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, provider, generation.Number, generation.ProviderID,
 		"", s.diagnosticLog(manifest), !manifest.Interactive && !containerLease.Maintain,
-		true, nativePolicy(manifest), s.storedApprovalTimeout(manifest), manifest.StructuredOutput, s.eventBroker,
+		true, nativePolicy(manifest), restoredClocks.awaiting(&active), manifest.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
 			if current == nil {

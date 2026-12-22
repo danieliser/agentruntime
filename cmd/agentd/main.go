@@ -72,6 +72,7 @@ func main() {
 	cliUpdateInterval := flag.Duration("cli-update-interval", cliupdate.DefaultInterval, "How often to check for newer CLIs")
 	redactMediaFlag := redactMediaOption(flag.CommandLine)
 	approvalTimeoutFlag := approvalTimeoutOption(flag.CommandLine)
+	questionTimeoutFlag := questionTimeoutOption(flag.CommandLine)
 	retentionFlags := retentionOptions(flag.CommandLine)
 	flag.Parse()
 
@@ -108,6 +109,10 @@ func main() {
 	approvalTimeout, err := configuredApprovalTimeout(*approvalTimeoutFlag)
 	if err != nil {
 		log.Fatalf("invalid approval timeout configuration: %v", err)
+	}
+	questionTimeout, err := configuredQuestionTimeout(*questionTimeoutFlag)
+	if err != nil {
+		log.Fatalf("invalid question timeout configuration: %v", err)
 	}
 	retention, err := configuredRetention(*retentionFlags)
 	if err != nil {
@@ -283,6 +288,7 @@ func main() {
 		CLIUpdates:      cliUpdateStatus(cliUpdater),
 		PersistMedia:    !redactMedia,
 		ApprovalTimeout: approvalTimeout,
+		QuestionTimeout: questionTimeout,
 	})
 	srv.RestoreRecoveredSessions(recoveredSessions, recoveredRuntimes...)
 	if err := durableStore.CheckIntegrity(context.Background()); err != nil {

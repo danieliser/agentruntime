@@ -43,13 +43,18 @@ IFS= read -r never`
 
 func newApprovalTestServer(t *testing.T, script string, config ServerConfig) (string, durable.Store) {
 	t.Helper()
+	return newApprovalTestServerWith(t, &approvalAgent{script: script}, config)
+}
+
+func newApprovalTestServerWith(t *testing.T, fixture agent.Agent, config ServerConfig) (string, durable.Store) {
+	t.Helper()
 	store, err := sqlite.Open(filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	registry := agent.NewRegistry()
-	registry.Register(&approvalAgent{script: script})
+	registry.Register(fixture)
 	config.DataDir, config.LogDir = t.TempDir(), filepath.Join(t.TempDir(), "logs")
 	config.DurableStore, config.EventBroker = store, eventstream.New(store)
 	server := NewServer(session.NewManager(), &continuationRuntime{name: "local"}, registry, config)
@@ -167,7 +172,11 @@ func TestApprovalExpiryIsDurableAndRefusesLateDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The order below is fixed by AgentD, not by timing: the transport holds a
+	// request away from expiry until its provider record and approval.requested
+	// are stored, so a slow ingest can no longer put approval.expired first.
+	// The read deadline only guards a hang.
+	_ = conn.SetReadDeadline(time.Now().Add(time.Minute))
 	var ready streamReadyFrame
 	if err := conn.ReadJSON(&ready); err != nil {
 		t.Fatal(err)

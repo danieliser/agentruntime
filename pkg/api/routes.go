@@ -29,6 +29,8 @@ func RegisterRoutes(r *gin.Engine, s *Server) {
 		v1.POST("/sessions/:id/input", s.handleV1NativeInput)
 		v1.GET("/sessions/:id/approvals", s.handleV1PendingApprovals)
 		v1.POST("/sessions/:id/approvals", s.handleV1ApprovalDecision)
+		v1.GET("/sessions/:id/questions", s.handleV1PendingQuestions)
+		v1.POST("/sessions/:id/questions", s.handleV1QuestionAnswer)
 		v1.POST("/sessions/:id/interrupt", s.handleV1NativeInterrupt)
 		v1.POST("/sessions/:id/cancel", s.handleV1NativeCancel)
 		v1.POST("/sessions/:id/terminate", s.handleV1NativeTerminate)

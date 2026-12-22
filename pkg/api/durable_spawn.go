@@ -46,7 +46,7 @@ func (s *Server) spawnDurableSession(ctx context.Context, req SessionRequest) (*
 	if containerLease.Maintain || containerLease.PortableResume {
 		req.PersistSession = true
 	}
-	approvalTimeout, err := resolveApprovalTimeout(req, s.defaultApprovalTimeout())
+	clocks, err := s.resolveRequestClocks(req)
 	if err != nil {
 		return nil, durable.Session{}, durable.NewError(durable.CodeInvalidArgument, op, err.Error(), nil)
 	}
@@ -253,7 +253,7 @@ func (s *Server) spawnDurableSession(ctx context.Context, req SessionRequest) (*
 	s.progress.publish(stored.ID, "provider.bootstrap", "initializing provider-native transport", false)
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, nativeprotocol.Provider(req.Agent), generation.Number, providerID,
-		req.Prompt, s.diagnosticLog(req), !req.Interactive && !containerLease.Maintain, false, nativePolicy(req), approvalTimeout, req.StructuredOutput, s.eventBroker,
+		req.Prompt, s.diagnosticLog(req), !req.Interactive && !containerLease.Maintain, false, nativePolicy(req), clocks.awaiting(&active), req.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
 			if current == nil {
