@@ -32,6 +32,9 @@ const (
 	// CodeApprovalExpired refuses a decision on an approval AgentD already
 	// declined because nobody answered in time.
 	CodeApprovalExpired ErrorCode = "approval_expired"
+	// CodeQuestionExpired refuses an answer to a question AgentD already
+	// declined because nobody answered in time.
+	CodeQuestionExpired ErrorCode = "question_expired"
 )
 
 // Error is the common structured error returned by durable stores.

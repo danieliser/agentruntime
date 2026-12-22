@@ -39,7 +39,8 @@ type Server struct {
 	authEnabled            bool
 	authTokenHash          [sha256.Size]byte
 	dataDir                string
-	logDir                 string // directory for persistent session NDJSON logs
+	answerKey              answerKeys // identifies question answers in control records
+	logDir                 string     // directory for persistent session NDJSON logs
 	durableStore           durable.Store
 	eventBroker            *eventstream.Broker
 	activityTracker        eventstream.ActivityTracker
@@ -69,6 +70,9 @@ type Server struct {
 	persistMedia bool
 	// approvalTimeout is the daemon default for SessionRequest.ApprovalTimeout.
 	approvalTimeout time.Duration
+	// questionTimeout is the daemon default for SessionRequest.QuestionTimeout;
+	// zero means each session's approval timeout.
+	questionTimeout time.Duration
 	purgeMu         sync.RWMutex // purge holds it; spawns that resume a session hold it shared
 
 	// Chat subsystem (named persistent chats).
@@ -163,6 +167,11 @@ type ServerConfig struct {
 	// ApprovalTimeout is how long provider approvals stay pending in sessions
 	// that do not set approval_timeout. Zero means 5 minutes.
 	ApprovalTimeout time.Duration
+
+	// QuestionTimeout is how long provider questions wait for an answer in
+	// sessions that do not set question_timeout. Zero means the session's
+	// approval timeout.
+	QuestionTimeout time.Duration
 
 	// RuntimeProbeInterval controls passive runtime readiness refreshes.
 	// Zero uses the production default.
@@ -281,6 +290,7 @@ func NewServer(sessions *session.Manager, rt runtime.Runtime, agents *agent.Regi
 		s.cliUpdates = cfgs[0].CLIUpdates
 		s.persistMedia = cfgs[0].PersistMedia
 		s.approvalTimeout = cfgs[0].ApprovalTimeout
+		s.questionTimeout = cfgs[0].QuestionTimeout
 	}
 	s.readiness = newRuntimeReadinessMonitor(runtimes, configuredRuntimeReadiness(cfgs...))
 

@@ -13,18 +13,39 @@ import (
 // neither the daemon nor the session chooses another value.
 const DefaultApprovalTimeout = 5 * time.Minute
 
+// Kinds of pending provider request. A question is a request that asks the
+// user for an answer rather than consent: Claude's AskUserQuestion tool and
+// Codex item/tool/requestUserInput. Both kinds share one pending set, one
+// clock rule and one claim-before-write rule.
+const (
+	RequestKindApproval = "approval"
+	RequestKindQuestion = "question"
+)
+
 // PendingApproval is live provider authority, never reconstructed from history.
+// Questions are pending approvals of Kind "question".
 type PendingApproval struct {
 	RequestID   json.RawMessage `json:"request_id"`
 	Method      string          `json:"method"`
 	Params      json.RawMessage `json:"params"`
+	Kind        string          `json:"kind"`
 	RequestedAt time.Time       `json:"requested_at"`
 	ExpiresAt   time.Time       `json:"expires_at"`
 	// Timeout is the approval timeout in force when the request arrived.
 	Timeout   string `json:"timeout"`
 	CanAccept bool   `json:"can_accept"`
 	Warning   string `json:"warning,omitempty"`
+
+	// recorded is false until the owner has stored the record that opened
+	// the request, when the transport holds requests until then.
+	recorded bool
+	// restored marks a request AgentD recorded before a restart whose
+	// provider record has not been read again yet; it has no Params.
+	restored bool
 }
+
+// IsQuestion reports whether the request asks the user for an answer.
+func (p PendingApproval) IsQuestion() bool { return p.Kind == RequestKindQuestion }
 
 // Approval phases AgentD itself ends a pending approval with. A client
 // decision is reported by the API layer, which knows who sent it.
@@ -50,6 +71,71 @@ type ApprovalTransport interface {
 	DecideApproval(context.Context, json.RawMessage, string) error
 }
 
+// QuestionTransport answers pending questions.
+type QuestionTransport interface {
+	ApprovalTransport
+	AnswerQuestion(context.Context, json.RawMessage, map[string][]string) error
+}
+
+// RequestState is where a request stands in its transport.
+type RequestState int
+
+const (
+	RequestAbsent RequestState = iota
+	RequestPending
+	// RequestExpiring: its clock ran out and AgentD declines it (or has
+	// claimed it to do so); a client response is refused as expired.
+	RequestExpiring
+)
+
+// RequestLookup finds one request, including one whose clock ran out.
+type RequestLookup interface {
+	LookupRequest(json.RawMessage) (PendingApproval, RequestState)
+}
+
+// RecordingTransport is implemented by a transport configured with
+// HoldUntilRecorded.
+type RecordingTransport interface {
+	MarkApprovalRecorded(json.RawMessage)
+}
+
+// RequestConfig configures the pending-request clock. Call ConfigureRequests
+// before Start.
+type RequestConfig struct {
+	// ApprovalTimeout applies to approvals; non-positive means
+	// DefaultApprovalTimeout.
+	ApprovalTimeout time.Duration
+	// QuestionTimeout applies to questions; non-positive means the approval
+	// timeout.
+	QuestionTimeout time.Duration
+	// Observer is told when a request ends without a client decision. It runs
+	// outside transport locks and must not call back into the transport.
+	Observer func(ApprovalOutcome)
+	// HoldUntilRecorded keeps a new request out of PendingApprovals and away
+	// from expiry until MarkApprovalRecorded, so AgentD's lifecycle events
+	// follow the provider record that opened the request. The owner must
+	// call MarkApprovalRecorded even when storing that record failed, or the
+	// request is never answerable and never expires.
+	HoldUntilRecorded bool
+	// Restored lists requests of this generation AgentD recorded before a
+	// restart. Open ones keep their original clock; ended ones are not
+	// reopened when the provider's output is read again.
+	Restored []RestoredRequest
+}
+
+// RestoredRequest is a request AgentD already recorded in this generation.
+type RestoredRequest struct {
+	RequestID   json.RawMessage
+	Method      string
+	Kind        string
+	RequestedAt time.Time
+	ExpiresAt   time.Time
+	Timeout     string
+	// Ended is true when the request already has an outcome or a delivered
+	// decision.
+	Ended bool
+}
+
 func approvalKey(id json.RawMessage) string {
 	var text string
 	if json.Unmarshal(id, &text) == nil && text != "" && len(text) <= 256 {
@@ -72,10 +158,49 @@ func ApprovalKey(id json.RawMessage) string { return approvalKey(id) }
 // non-positive timeout keeps DefaultApprovalTimeout. The observer runs outside
 // transport locks and must not call back into the transport.
 func (tr *StreamTransport) ConfigureApprovals(timeout time.Duration, observer func(ApprovalOutcome)) {
+	tr.ConfigureRequests(RequestConfig{ApprovalTimeout: timeout, Observer: observer})
+}
+
+// ConfigureRequests sets the request clocks, the outcome observer and any
+// requests restored from AgentD's own records. Call it before Start.
+func (tr *StreamTransport) ConfigureRequests(config RequestConfig) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	tr.approvalTimeout = timeout
-	tr.approvalObserver = observer
+	tr.approvalTimeout = config.ApprovalTimeout
+	tr.questionTimeout = config.QuestionTimeout
+	tr.approvalObserver = config.Observer
+	tr.holdUntilRecorded = config.HoldUntilRecorded
+	tr.endedRequests = make(map[string]struct{})
+	if tr.approvals == nil {
+		tr.approvals = make(map[string]PendingApproval)
+	}
+	for _, r := range config.Restored {
+		key := approvalKey(r.RequestID)
+		if key == "" {
+			continue
+		}
+		if r.Ended {
+			tr.endedRequests[key] = struct{}{}
+			continue
+		}
+		tr.approvals[key] = PendingApproval{
+			RequestID: append(json.RawMessage(nil), r.RequestID...), Method: r.Method, Kind: r.Kind,
+			RequestedAt: r.RequestedAt, ExpiresAt: r.ExpiresAt, Timeout: r.Timeout,
+			recorded: true, restored: true,
+		}
+	}
+}
+
+// MarkApprovalRecorded releases a held request once its provider record and
+// AgentD's requested event are stored, or storing them failed.
+func (tr *StreamTransport) MarkApprovalRecorded(id json.RawMessage) {
+	key := approvalKey(id)
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if p, ok := tr.approvals[key]; ok {
+		p.recorded = true
+		tr.approvals[key] = p
+	}
 }
 
 func (tr *StreamTransport) reportApproval(outcome ApprovalOutcome) {
@@ -118,20 +243,14 @@ func (tr *StreamTransport) observeApproval(raw []byte) (*PendingApproval, *Appro
 		}
 		return nil, &ApprovalOutcome{Approval: p, Phase: ApprovalPhaseCancelled, Reason: "provider_withdrew", At: time.Now().UTC()}
 	}
-	tr.mu.RLock()
-	timeout := tr.approvalTimeout
-	tr.mu.RUnlock()
-	if timeout <= 0 {
-		timeout = DefaultApprovalTimeout
-	}
-	now := time.Now().UTC()
-	p := PendingApproval{RequestID: env.ID, Method: env.Method, Params: env.Params, RequestedAt: now, ExpiresAt: now.Add(timeout), Timeout: timeout.String()}
+	p := PendingApproval{RequestID: env.ID, Method: env.Method, Params: env.Params, Kind: RequestKindApproval}
 	if tr.adapter.Provider() == ProviderClaude {
 		if env.Type != "control_request" {
 			return nil, nil
 		}
 		var req struct {
-			Subtype string `json:"subtype"`
+			Subtype  string `json:"subtype"`
+			ToolName string `json:"tool_name"`
 		}
 		if json.Unmarshal(env.Request, &req) != nil || req.Subtype != "can_use_tool" {
 			return nil, nil
@@ -139,13 +258,25 @@ func (tr *StreamTransport) observeApproval(raw []byte) (*PendingApproval, *Appro
 		p.RequestID = env.RequestID
 		p.Method = "can_use_tool"
 		p.Params = env.Request
+		// Accept keeps its 2.6.7 meaning (the tool runs with its own input);
+		// answers go through AnswerQuestion.
 		p.CanAccept = true
+		if req.ToolName == ClaudeQuestionTool {
+			p.Kind = RequestKindQuestion
+		}
 	} else {
-		if env.Method != "item/commandExecution/requestApproval" && env.Method != "item/fileChange/requestApproval" && env.Method != "mcpServer/elicitation/request" && env.Method != "item/permissions/requestApproval" {
+		switch env.Method {
+		case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+			p.CanAccept = true
+		case "mcpServer/elicitation/request":
+			p.CanAccept = isEmptyCodexToolConsent(env.Params)
+		case "item/permissions/requestApproval":
+		case CodexQuestionMethod:
+			// Accepting without answers has no meaning for Codex.
+			p.Kind = RequestKindQuestion
+		default:
 			return nil, nil
 		}
-		p.CanAccept = env.Method == "item/commandExecution/requestApproval" || env.Method == "item/fileChange/requestApproval" ||
-			(env.Method == "mcpServer/elicitation/request" && isEmptyCodexToolConsent(env.Params))
 	}
 	if adapter, ok := tr.adapter.(interface{ approvalWarning(string) string }); ok {
 		p.Warning = adapter.approvalWarning(env.Method)
@@ -159,9 +290,30 @@ func (tr *StreamTransport) observeApproval(raw []byte) (*PendingApproval, *Appro
 	if tr.approvals == nil {
 		tr.approvals = make(map[string]PendingApproval)
 	}
-	if _, exists := tr.approvals[key]; exists {
+	if _, ended := tr.endedRequests[key]; ended {
+		// A reattached provider's output repeats requests that already ended.
 		return nil, nil
 	}
+	if existing, exists := tr.approvals[key]; exists {
+		if existing.restored {
+			// The repeated record of a restored request supplies what AgentD's
+			// own record lacks; its clock and recorded events stay as they were.
+			existing.Method, existing.Params, existing.CanAccept, existing.Warning = p.Method, p.Params, p.CanAccept, p.Warning
+			existing.Kind, existing.restored = p.Kind, false
+			tr.approvals[key] = existing
+		}
+		return nil, nil
+	}
+	timeout := tr.approvalTimeout
+	if timeout <= 0 {
+		timeout = DefaultApprovalTimeout
+	}
+	if p.IsQuestion() && tr.questionTimeout > 0 {
+		timeout = tr.questionTimeout
+	}
+	now := time.Now().UTC()
+	p.RequestedAt, p.ExpiresAt, p.Timeout = now, now.Add(timeout), timeout.String()
+	p.recorded = !tr.holdUntilRecorded
 	tr.approvals[key] = p
 	return &p, nil
 }
@@ -199,13 +351,17 @@ func (tr *StreamTransport) CancelPendingApprovals() {
 		delete(tr.approvals, key)
 	}
 	tr.mu.Unlock()
-	sort.Slice(ended, func(i, j int) bool { return string(ended[i].RequestID) < string(ended[j].RequestID) })
+	sortApprovals(ended)
 	for _, p := range ended {
 		tr.reportApproval(ApprovalOutcome{Approval: p, Phase: ApprovalPhaseCancelled, Reason: "session_ended"})
 	}
 }
+
+// PendingApprovals lists requests a client can still decide, questions
+// included. It never ends a request itself: expiry belongs to the
+// transport's expiry worker, which the provider's exit waits for.
 func (tr *StreamTransport) PendingApprovals() []PendingApproval {
-	tr.expireApprovals(time.Now())
+	now := time.Now()
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	out := make([]PendingApproval, 0, len(tr.approvals))
@@ -213,170 +369,106 @@ func (tr *StreamTransport) PendingApprovals() []PendingApproval {
 		return out
 	}
 	for _, p := range tr.approvals {
-		if time.Now().Before(p.ExpiresAt) {
+		if p.recorded && !p.restored && now.Before(p.ExpiresAt) {
 			out = append(out, p)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return string(out[i].RequestID) < string(out[j].RequestID) })
+	sortApprovals(out)
 	return out
 }
+
 func (tr *StreamTransport) DecideApproval(ctx context.Context, id json.RawMessage, decision string) error {
 	const op = "decide_native_approval"
 	if decision != "accept" && decision != "decline" && decision != "cancel" {
 		return newError(CodeInvalidArgument, op, "invalid approval decision", nil)
 	}
+	return tr.respond(ctx, op, id, func(p PendingApproval) ([]byte, error) {
+		if decision == "accept" && !p.CanAccept {
+			return nil, newError(CodeInvalidArgument, op, "approval input is unsupported", nil)
+		}
+		return tr.approvalResponse(p, decision)
+	})
+}
+
+// AnswerQuestion sends the answers to a pending question. answers maps the
+// question IDs ParseQuestions gives to one or more answers each.
+func (tr *StreamTransport) AnswerQuestion(ctx context.Context, id json.RawMessage, answers map[string][]string) error {
+	const op = "answer_native_question"
+	return tr.respond(ctx, op, id, func(p PendingApproval) ([]byte, error) {
+		if !p.IsQuestion() {
+			return nil, newError(CodeInvalidArgument, op, "request is not a question", nil)
+		}
+		questions, err := ParseQuestions(tr.adapter.Provider(), p)
+		if err != nil {
+			return nil, err
+		}
+		if err := ValidateAnswers(questions, answers); err != nil {
+			return nil, err
+		}
+		return questionAnswerResponse(tr.adapter.Provider(), p, questions, answers)
+	})
+}
+
+// respond claims a pending request before writing its response, exactly once.
+// A request the expiry worker claimed, or whose clock ran out, is refused
+// with CodeExpired; nothing is written for it. Errors before the claim
+// (expired, not pending, invalid input, encode) are *Error and leave the
+// request pending; errors after it satisfy RequestClaimed.
+func (tr *StreamTransport) respond(ctx context.Context, op string, id json.RawMessage, encode func(PendingApproval) ([]byte, error)) error {
 	key := approvalKey(id)
 	if key == "" {
 		return newError(CodeInvalidArgument, op, "invalid approval request ID", nil)
 	}
 	tr.mu.Lock()
 	p, ok := tr.approvals[key]
-	if !ok || tr.closed || !time.Now().Before(p.ExpiresAt) {
+	if _, expiring := tr.expiring[key]; expiring || (ok && !time.Now().Before(p.ExpiresAt)) {
+		tr.mu.Unlock()
+		return newError(CodeExpired, op, "request expired; AgentD declines it", nil)
+	}
+	if !ok || tr.closed || !p.recorded || p.restored {
 		tr.mu.Unlock()
 		return newError(CodeInvalidState, op, "approval is not pending", nil)
 	}
-	if decision == "accept" && !p.CanAccept {
-		tr.mu.Unlock()
-		return newError(CodeInvalidArgument, op, "approval input is unsupported", nil)
-	}
-	raw, err := tr.approvalResponse(p, decision)
+	raw, err := encode(p)
 	if err != nil {
 		tr.mu.Unlock()
+		var native *Error
+		if !errors.As(err, &native) {
+			err = newError(CodeEncode, op, "encode response", err)
+		}
 		return err
 	}
-
 	// Claim before writing. Unknown delivery is not replayed as fresh consent.
+	// From here on the request is gone from the pending set, so every
+	// failure is reported as claimed: the caller owns its only outcome.
 	delete(tr.approvals, key)
 	tr.mu.Unlock()
-	return tr.writeMessages(ctx, op, [][]byte{raw})
+	if err := tr.writeMessages(ctx, op, [][]byte{raw}); err != nil {
+		return &ClaimedError{Err: err}
+	}
+	return nil
 }
 
-// Codex's pinned tool-consent request is an empty form, not a data or auth
-// elicitation. Metadata alone cannot grant permission to accept arbitrary input.
-func isEmptyCodexToolConsent(raw json.RawMessage) bool {
-	var params struct {
-		Mode string `json:"mode"`
-		Meta struct {
-			Kind string `json:"codex_approval_kind"`
-		} `json:"_meta"`
-		Schema struct {
-			Type       string          `json:"type"`
-			Properties json.RawMessage `json:"properties"`
-			Required   json.RawMessage `json:"required"`
-		} `json:"requestedSchema"`
-	}
-	if json.Unmarshal(raw, &params) != nil || params.Mode != "form" || params.Meta.Kind != "mcp_tool_call" || params.Schema.Type != "object" {
-		return false
-	}
-	var properties map[string]json.RawMessage
-	if json.Unmarshal(params.Schema.Properties, &properties) != nil || properties == nil || len(properties) != 0 {
-		return false
-	}
-	if len(params.Schema.Required) != 0 {
-		var required []json.RawMessage
-		if json.Unmarshal(params.Schema.Required, &required) != nil || required == nil || len(required) != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func (tr *StreamTransport) approvalResponse(p PendingApproval, decision string) ([]byte, error) {
-	const op = "encode_approval_response"
-	var message any
-	if tr.adapter.Provider() == ProviderClaude {
-		var req struct {
-			Input json.RawMessage `json:"input"`
-		}
-		if json.Unmarshal(p.Params, &req) != nil {
-			return nil, newError(CodeInvalidState, op, "invalid tool request", nil)
-		}
-		body := map[string]any{"behavior": "deny", "message": "Human declined the tool request"}
-		if decision == "accept" {
-			body = map[string]any{"behavior": "allow", "updatedInput": req.Input}
-		}
-		message = map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": p.RequestID, "response": body}}
-	} else if p.Method == "mcpServer/elicitation/request" {
-		result := map[string]any{"action": decision}
-		if decision == "accept" {
-			result["content"] = map[string]any{}
-		}
-		message = map[string]any{"id": p.RequestID, "result": result}
-	} else if p.Method == "item/permissions/requestApproval" {
-		message = map[string]any{"id": p.RequestID, "error": map[string]any{"code": -32000, "message": "Permission request declined"}}
-	} else {
-		message = map[string]any{"id": p.RequestID, "result": map[string]any{"decision": decision}}
-	}
-	return json.Marshal(message)
-}
-
-// Claim expired requests before I/O, exactly as for human decisions. A failed
-// decline terminates the transport instead of restoring consent or hanging.
-func (tr *StreamTransport) expireApprovals(now time.Time) {
+// LookupRequest reports one request: pending (as PendingApprovals lists it),
+// expiring (its clock ran out, or the expiry worker claimed it and has not
+// reported it yet), or absent.
+func (tr *StreamTransport) LookupRequest(id json.RawMessage) (PendingApproval, RequestState) {
+	key := approvalKey(id)
 	tr.mu.Lock()
-	if tr.closed {
-		tr.mu.Unlock()
-		return
+	defer tr.mu.Unlock()
+	if p, ok := tr.expiring[key]; ok {
+		return p, RequestExpiring
 	}
-	expired := []PendingApproval{}
-	for key, p := range tr.approvals {
-		if !now.Before(p.ExpiresAt) {
-			expired = append(expired, p)
-			delete(tr.approvals, key)
-		}
+	p, ok := tr.approvals[key]
+	if !ok || tr.closed || !p.recorded || p.restored {
+		return PendingApproval{}, RequestAbsent
 	}
-	tr.mu.Unlock()
-	sort.Slice(expired, func(i, j int) bool { return string(expired[i].RequestID) < string(expired[j].RequestID) })
-	for i, p := range expired {
-		raw, err := tr.approvalResponse(p, "decline")
-		if err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			// Closing stdin/process on the deadline unblocks a pipe write even
-			// when the provider has stopped reading. Wait for that callback if it ran.
-			stopped := make(chan struct{})
-			stop := context.AfterFunc(ctx, func() {
-				defer close(stopped)
-				if closeErr := tr.Close(); closeErr != nil {
-					tr.mu.Lock()
-					tr.readErr = errors.Join(tr.readErr, closeErr)
-					tr.mu.Unlock()
-				}
-			})
-			err = tr.writeMessages(ctx, "expire_approval", [][]byte{raw})
-			if !stop() {
-				<-stopped
-			}
-			cancel()
-		}
-		tr.reportApproval(ApprovalOutcome{Approval: p, Phase: ApprovalPhaseExpired, Reason: "timeout", ProviderNotified: err == nil, At: now.UTC()})
-		if err != nil {
-			tr.mu.Lock()
-			tr.readErr = errors.Join(tr.readErr, err)
-			tr.mu.Unlock()
-			if closeErr := tr.Close(); closeErr != nil {
-				tr.mu.Lock()
-				tr.readErr = errors.Join(tr.readErr, closeErr)
-				tr.mu.Unlock()
-			}
-			// The transport is closed; the rest expired without a decline.
-			for _, rest := range expired[i+1:] {
-				tr.reportApproval(ApprovalOutcome{Approval: rest, Phase: ApprovalPhaseExpired, Reason: "timeout", At: now.UTC()})
-			}
-			return
-		}
+	if !time.Now().Before(p.ExpiresAt) {
+		return p, RequestExpiring
 	}
+	return p, RequestPending
 }
 
-func (tr *StreamTransport) approvalExpirationLoop() {
-	defer tr.approvalWorkers.Done()
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case now := <-ticker.C:
-			tr.expireApprovals(now)
-		case <-tr.approvalStop:
-			return
-		}
-	}
+func sortApprovals(list []PendingApproval) {
+	sort.Slice(list, func(i, j int) bool { return string(list[i].RequestID) < string(list[j].RequestID) })
 }

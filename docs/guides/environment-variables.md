@@ -13,7 +13,9 @@ Variables that control the `agentd` daemon process at startup.
 **Context:** daemon startup
 
 Root directory for the durable SQLite database, backup manifests, chat JSON and
-history, session logs, credentials, and materialized runtime configuration.
+history, session logs, credentials, materialized runtime configuration, and
+`question-answer.key` (the key for question answer digests; keep it with the
+database, or retries after a restore are refused as already answered).
 The `--data-dir` flag and this variable relocate the complete layout together.
 
 ```bash
@@ -103,6 +105,18 @@ received (the 2.6.3 behaviour).
 How long a provider approval request waits for a decision before AgentD
 declines it, for sessions that do not set `approval_timeout`. The session's own
 `timeout` still applies.
+
+### `AGENTD_QUESTION_TIMEOUT`
+
+**Type:** Go duration
+**Default:** `0`: each session's approval timeout (otherwise minimum `1s`, maximum `24h`)
+**Context:** daemon startup
+**Flag override:** `--question-timeout`
+
+How long a provider question (Claude `AskUserQuestion`, Codex
+`item/tool/requestUserInput`) waits for an answer before AgentD declines it,
+for sessions that do not set `question_timeout`. The session's own `timeout`
+still applies.
 
 ## Sidecar (`agentruntime-sidecar`)
 
@@ -364,6 +378,7 @@ export AGENTRUNTIME_PORT=9090
 | `DOCKER_HOST` | daemon | URL | empty | No |
 | `AGENTD_REDACT_MEDIA` | daemon | bool | `true` | No |
 | `AGENTD_APPROVAL_TIMEOUT` | daemon | duration | `5m` | No |
+| `AGENTD_QUESTION_TIMEOUT` | daemon | duration | approval timeout | No |
 | `AGENT_CMD` | sidecar | JSON array | empty | Yes |
 | `AGENT_CONFIG` | sidecar | JSON object | empty | No |
 | `AGENT_PROMPT` | sidecar | string | empty | No |

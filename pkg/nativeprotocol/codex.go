@@ -172,6 +172,9 @@ func (adapter codexAdapter) Decode(raw []byte) (DerivedEvent, error) {
 		if warning := adapter.approvalWarning(envelope.Method); warning != "" {
 			payload["warning"] = warning
 		}
+	case CodexQuestionMethod:
+		derived.Type = "control.question.request"
+		payload["request_id"] = envelope.ID
 	case "error":
 		derived.Type = "error.provider"
 		payload["message"] = codexErrorMessage(params.Error, params.Message)

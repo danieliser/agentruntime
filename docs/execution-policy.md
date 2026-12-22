@@ -90,7 +90,7 @@ elicitation, an RPC error for permission requests).
   maintained lease it runs per turn.
 - `GET /api/v1/capabilities` reports `approvals`: `request_field`,
   `default_timeout`, `minimum_timeout`, `maximum_timeout`, `bounded_by`,
-  `events`, `expired_code` and `decision_actor`.
+  `events`, `expired_code`, `decision_actor` and `questions`.
 
 ```json
 {
@@ -105,6 +105,7 @@ elicitation, an RPC error for permission requests).
 ```
 
 Each listed approval in `GET /api/v1/sessions/:id/approvals` carries
+`kind` (`approval`, or `question`: see [Provider questions](#provider-questions)),
 `requested_at`, `expires_at` and `timeout` next to the existing fields. A
 decision (`POST /api/v1/sessions/:id/approvals`) may add `actor`, printable
 text of at most 128 bytes, which AgentD repeats in `approval.resolved`. A
@@ -130,10 +131,10 @@ generation, with at most one of `resolved`, `expired` and `cancelled`.
 
 | Type | When | Payload beyond `request_id`, `method`, `provider` |
 | --- | --- | --- |
-| `approval.requested` | AgentD starts the approval clock | `requested_at`, `expires_at`, `timeout`, `can_accept`, `warning`, `summary` |
-| `approval.resolved` | a client decision reached the provider | `decision`, `decided_by: "client"`, `actor` |
+| `approval.requested` | AgentD starts the approval clock | `kind` (`approval` or `question`), `requested_at`, `expires_at`, `timeout`, `can_accept`, `warning`, `summary` |
+| `approval.resolved` | a client decision left the pending set | `decision`, `decided_by: "client"`, `actor`, `delivery_unknown` |
 | `approval.expired` | nobody answered in time | `decision: "decline"`, `decided_by: "agentd"`, `reason: "timeout"`, `provider_notified`, `expires_at`, `timeout` |
-| `approval.cancelled` | the provider withdrew it or exited | `reason`: `provider_withdrew` or `session_ended` |
+| `approval.cancelled` | the provider withdrew it, exited, or was not reattached after a restart | `reason`: `provider_withdrew`, `session_ended` or `agentd_restarted` |
 
 `summary` copies only named string fields, each cut to 512 bytes
 (`truncated: true` when cut): `tool_name`, `tool_use_id`, `command`,
@@ -141,7 +142,10 @@ generation, with at most one of `resolved`, `expired` and `cancelled`.
 other input fields (`input_keys`); for Codex `item_id`, `command`, `cwd`,
 `reason`, `file_path` (`grantRoot`), `server_name`, `message` and `mode`. The
 provider's full request stays in its `control.approval.request` event.
-`provider_notified: false` means the decline could not be written; AgentD then
+`delivery_unknown: true` means the decision left the pending set but AgentD
+cannot prove it reached the provider (the write failed, input closed while the
+decision waited to write, or its delivery proof could not be stored); the same decision is refused with `503 indeterminate`
+rather than sent twice. `provider_notified: false` means the decline could not be written; AgentD then
 stops the provider rather than leave it waiting. `control.approval.requested`
 and `control.approval.dispatched` remain the idempotency and delivery record of
 a client decision.
@@ -150,6 +154,113 @@ Provider withdrawals are Claude `control_cancel_request` and Codex
 `serverRequest/resolved` for a request still pending. A withdrawn or ended
 request is no longer listed, and a reattached Docker provider's replay of a
 request that already ended does not list it again.
+
+Every `approval.requested` ends in exactly one outcome:
+
+- AgentD's events follow the provider record that opened the request: a new
+  request is neither listed nor expired until that record and
+  `approval.requested` are stored. If storing the provider record fails, the
+  request is still listed, answered or declined at its timeout, and its
+  `approval.requested` and outcome are still recorded when the store accepts
+  them; only the provider record before them is missing.
+- A decision is refused before AgentD claims the request (not pending, invalid
+  answers) with `409` or `400`, and the request stays pending. Once claimed,
+  any failure records `approval.resolved` with `delivery_unknown: true`.
+- Listing (`GET .../approvals`) never ends a request. Only the expiry worker
+  declines, and the provider's exit waits for it, so `approval.expired` lands
+  before the session's terminal event.
+- A decision that races the expiry is refused with `409 approval_expired`, also
+  while AgentD's decline is still being written.
+- After a daemon restart, a generation that is not reattached (a local
+  provider, a Docker container that is gone, or a failed recovery) gets
+  `approval.cancelled` with reason `agentd_restarted` for each open request, or
+  `approval.resolved` when the decision was delivered before the restart.
+  Nothing is recorded after a generation's terminal event, and a generation
+  that already ended is left as it is. Each session is reconciled on its own
+  deadline, so a long event history does not hold up the others.
+- A reattached Docker generation keeps each open request's recorded clock
+  (`requested_at`, `expires_at`), so the listing agrees with
+  `approval.requested`; requests that already ended are not reopened or
+  declined again when Docker replays the provider's output. An open request
+  the provider does not repeat is still declined when its clock runs out.
+
+## Provider questions
+
+Both providers can stop and ask the user a question. AgentD treats a question
+as a pending request of `kind: "question"`: it is in the approvals list, has
+the `approval.*` events above, and also has its own `question.*` events and
+route.
+
+| Provider | How it asks | How AgentD answers |
+| --- | --- | --- |
+| Claude Code | the `AskUserQuestion` tool, sent as a `can_use_tool` control request (questions in `input.questions`, each with `header`, `options` and `multiSelect`) | allows the tool with its input plus `answers`, keyed by question text; multi-select labels are joined with `, ` |
+| Codex | `item/tool/requestUserInput` (experimental; available in Codex's plan mode, or with the `default_mode_request_user_input` feature) | `{"answers": {"<question id>": {"answers": [...]}}}` |
+
+Before 2.6.8 a Claude question was a plain approval: `accept` let the tool run
+with no answers and `decline` denied it. That still works unchanged through
+the approvals route. A Codex question was not handled at all and waited until
+the session timeout. AgentD does not receive MCP elicitations from Claude
+Code (it does not declare that it answers them); Codex MCP elicitations stay
+approvals.
+
+`GET /api/v1/sessions/:id/questions` lists pending questions with
+`request_id`, `method`, `requested_at`, `expires_at`, `timeout` and
+`questions` (`id`, `header`, `question`, `options` with `label` and
+`description`, `multi_select`, `allow_other`, `secret`). Claude question ids
+are positions (`"1"`, `"2"`); Codex ids are its own.
+
+```json
+POST /api/v1/sessions/:id/questions
+{"request_id": "toolu_01", "idempotency_key": "flow-42", "answers": {"1": ["Postgres"]}, "actor": "dana"}
+```
+
+Send either `answers` or `decision` (`decline` or `cancel`). Each answered
+question takes 1 to 32 answers of at most 4096 bytes (64 KiB in all), one
+unless it is multi-select, and only option labels unless `allow_other` is true.
+The same answers again return `200` with `idempotent: true`; different answers
+to an answered question return `409`. A decline sends Claude a deny and Codex
+an empty answer set.
+
+`question_timeout` (per session, 1s to 24h, no longer than `timeout`) sets how
+long a question waits; the daemon default is `--question-timeout` or
+`AGENTD_QUESTION_TIMEOUT`. With neither, a question uses the session's approval
+timeout, as in 2.6.7. It is a separate setting because approvals are often
+decided by a policy client in seconds while a question waits for a person to
+write an answer. When it runs out AgentD sends the decline; a later answer is
+refused with `409 question_expired` (`409 approval_expired` through the
+approvals route).
+
+| Type | When | Payload beyond `request_id`, `method`, `provider` |
+| --- | --- | --- |
+| `question.requested` | after `approval.requested` | `requested_at`, `expires_at`, `timeout`, `questions`, `truncated` |
+| `question.answered` | a client answer, decline or cancel left the pending set | `decision` (`answer`, `accept`, `decline`, `cancel`), `decided_by: "client"`, `actor`, `answers`, `delivery_unknown` |
+| `question.expired` | nobody answered in time | as `approval.expired` |
+| `question.cancelled` | withdrawn, provider exited, or not reattached | `reason` as `approval.cancelled` |
+
+Each comes after its `approval.*` counterpart and follows the same
+exactly-one-outcome rules. `questions` keeps at most 16 questions with 32
+options, each string cut to 512 bytes. `answers` is cut the same way and never
+contains the answer to a `secret` question (its id maps to an empty list). The
+control record identifies the answers only by `answers_hmac`, an HMAC-SHA256
+under a key kept in the data directory (`question-answer.key`, mode 0600) and
+never in the store or its events, so a short secret cannot be recovered by
+testing guesses against it. The same answers retried after a restart still
+match. If the key file cannot be read or created, AgentD logs it and uses a key
+for that run only; a retry after a restart is then refused as already answered
+instead of returning `200`.
+
+`secret` comes from Codex (`isSecret`); Claude questions have no secret flag.
+AgentD's own events leave secret answers out, but the provider's records, which
+AgentD stores verbatim, are not filtered: Claude Code's tool result for
+`AskUserQuestion` repeats each answer as text, Codex 0.177 can report tool
+output in a `functionCallOutput` item (not checked for `requestUserInput`), and
+either model may repeat an answer in its reply. Do not use a question to
+collect a value that must never be stored. `GET
+/api/v1/capabilities` reports `questions` (`request_field`, `default_timeout`,
+`inherits_from`, bounds, `events`, `expired_code`, `answer_route`,
+`providers`) and `approvals.questions: true`. `agentctl wait --until approval`
+wakes for questions through their `approval.requested`; `since` and `wait`
+show `question.*` events in one line.
 
 ## Coding provider permissions
 

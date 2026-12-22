@@ -116,6 +116,15 @@ records `approval.requested`, `approval.resolved`, `approval.expired` and
 WebSocket instead of polling. A decision on an expired approval is refused with
 `approval_expired`. See [Native tool consent](docs/execution-policy.md#native-tool-consent).
 
+Questions the agent asks the user (Claude's `AskUserQuestion` tool, Codex
+`item/tool/requestUserInput`) are listed by `GET /api/v1/sessions/:id/questions`
+and answered with `POST` to the same route. They also appear in the approvals
+list with `kind: "question"`, add `question.requested`, `question.answered`,
+`question.expired` and `question.cancelled` events, and wait for
+`question_timeout` (default: the approval timeout; daemon
+`--question-timeout` / `AGENTD_QUESTION_TIMEOUT`). A late answer is refused with
+`question_expired`. See [Provider questions](docs/execution-policy.md#provider-questions).
+
 ### Provider permissions
 
 Local restricted coding with a confined shell is available for Codex on macOS;

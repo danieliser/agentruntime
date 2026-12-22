@@ -5,6 +5,7 @@ package nativeprotocol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -165,6 +166,9 @@ const (
 	CodeEncode          ErrorCode = "encode_failed"
 	CodeDecode          ErrorCode = "decode_failed"
 	CodeTransport       ErrorCode = "transport_failed"
+	// CodeExpired refuses a response to a request whose clock ran out; AgentD
+	// declines it, and nothing was written for the refused response.
+	CodeExpired ErrorCode = "expired"
 )
 
 // Error is returned at native protocol boundaries instead of requiring string
@@ -190,6 +194,24 @@ func (err *Error) Unwrap() error { return err.Err }
 
 func newError(code ErrorCode, op, message string, cause error) error {
 	return &Error{Code: code, Op: op, Message: message, Err: cause}
+}
+
+// ClaimedError marks a failure that came after a transport took a request
+// out of its pending set to answer it. The request is gone either way: the
+// caller must record its outcome as delivery unknown.
+type ClaimedError struct{ Err error }
+
+func (err *ClaimedError) Error() string { return err.Err.Error() }
+func (err *ClaimedError) Unwrap() error { return err.Err }
+
+// RequestClaimed reports whether a DecideApproval or AnswerQuestion error
+// came after the transport claimed the request. Such a request is no longer
+// pending, will not expire and will not be cancelled at session end, so its
+// only outcome is the one the caller records. Any other error left the
+// request exactly as it was.
+func RequestClaimed(err error) bool {
+	var claimed *ClaimedError
+	return errors.As(err, &claimed)
 }
 
 func policyWorkDir(policy InputPolicy) string {

@@ -33,7 +33,7 @@ func AttachNativeSessionIO(
 	stopOnTurnCompletion bool,
 	reconnect bool,
 	policy nativeprotocol.InputPolicy,
-	approvalTimeout time.Duration,
+	clocks requestClocks,
 	structuredOutput *StructuredOutput,
 	broker *eventstream.Broker,
 	terminalReason func() string,
@@ -84,7 +84,10 @@ func AttachNativeSessionIO(
 		RuntimeName: sess.RuntimeName, SessionID: sess.ID, Generation: generation, RuntimeID: runtimeGenerationIdentity(handle, sess.RuntimeName, sess.ID, generation),
 	})
 	recordApprovalOutcome := approvalOutcomeRecorder(broker, sess.ID, generation, provider)
-	transport.ConfigureApprovals(approvalTimeout, recordApprovalOutcome)
+	transport.ConfigureRequests(nativeprotocol.RequestConfig{
+		ApprovalTimeout: clocks.Approval, QuestionTimeout: clocks.Question, Observer: recordApprovalOutcome,
+		HoldUntilRecorded: true, Restored: clocks.Restored,
+	})
 	if err := transport.Start(context.Background()); err != nil {
 		return err
 	}
@@ -118,28 +121,45 @@ func AttachNativeSessionIO(
 	turnCompleted := false
 	turnFailed := false
 	var drains sync.WaitGroup
+	// trackRequest records the request a provider record opened or withdrew
+	// and releases a new request to listing and expiry. It runs after the
+	// record is stored, or after storing it failed: a request whose provider
+	// record could not be stored is still answered or declined, so the
+	// provider is not left waiting for the session timeout.
+	trackRequest := func(record nativeprotocol.Record) {
+		if record.Approval != nil {
+			if err := recordApproval(context.Background(), broker, sess.ID, generation, provider, *record.Approval, nil, record.Timestamp); err != nil {
+				log.Printf("[session %s] approval %s request event not recorded: %v", sess.ID, string(record.Approval.RequestID), err)
+			}
+			transport.MarkApprovalRecorded(record.Approval.RequestID)
+		}
+		if record.ApprovalEnded != nil {
+			recordApprovalOutcome(*record.ApprovalEnded)
+		}
+	}
 	drainRecords := func(records <-chan nativeprotocol.Record) {
 		defer drains.Done()
 		for record := range records {
 			ingestMu.Lock()
-			if ingestErr == nil {
+			if ingestErr != nil {
+				// Provider records are no longer stored, but a request must
+				// still be answerable, expire on its clock and end once.
+				trackRequest(record)
+			} else {
 				event, err := broker.Ingest(context.Background(), eventstream.IngestParams{
 					SessionID: sess.ID, Generation: generation, Record: record,
 				})
 				if err != nil {
 					ingestErr = err
+					log.Printf("[session %s] provider record not stored; later records are not stored either: %v", sess.ID, err)
+					trackRequest(record)
 				} else {
 					if collector != nil && structuredErr == nil {
 						structuredErr = collector.Observe(event.Type, event.Payload)
 					}
-					if record.Approval != nil {
-						if err := recordApproval(context.Background(), broker, sess.ID, generation, provider, *record.Approval, "", nil, record.Timestamp); err != nil {
-							log.Printf("[session %s] approval %s request event not recorded: %v", sess.ID, string(record.Approval.RequestID), err)
-						}
-					}
-					if record.ApprovalEnded != nil {
-						recordApprovalOutcome(*record.ApprovalEnded)
-					}
+					// Listing and expiry wait for this, so AgentD's events
+					// follow the provider record that opened the request.
+					trackRequest(record)
 					kept := record.Raw
 					if diagnostics.discard {
 						// The replay buffer and log outlive the turn.
@@ -184,6 +204,12 @@ func AttachNativeSessionIO(
 		// so already-produced records cannot let a later deadline reclassify it.
 		reason := <-terminalReasons
 		drains.Wait()
+		// The transport is closed, so no new decision can claim a request; one
+		// already claimed records its events before the cancellations and
+		// the terminal event.
+		if clocks.AwaitControls != nil {
+			clocks.AwaitControls()
+		}
 		// Every provider record is stored; requests still open now have no one to answer them.
 		transport.CancelPendingApprovals()
 		ingestMu.Lock()

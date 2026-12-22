@@ -17,6 +17,11 @@ func TestExpiredApprovalDeclinesBeforeRemoval(t *testing.T) {
 	if len(tr.PendingApprovals()) != 0 {
 		t.Fatal("expired authority remains live")
 	}
+	// Listing never declines; the expiry worker does.
+	if w.Len() != 0 {
+		t.Fatalf("listing wrote to the provider: %s", w.String())
+	}
+	tr.expireApprovals(time.Now())
 	if !strings.Contains(w.String(), `"decision":"decline"`) {
 		t.Fatal("provider was left waiting for expired approval")
 	}

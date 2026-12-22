@@ -76,6 +76,7 @@ func (s *Server) approvalCapabilities() approvalCapabilities {
 		MaximumTimeout: MaxApprovalTimeout.String(),
 		BoundedBy:      "timeout",
 		Events:         []string{"approval.requested", "approval.resolved", "approval.expired", "approval.cancelled"},
+		Questions:      true,
 		ExpiredCode:    string(durable.CodeApprovalExpired),
 		DecisionActor:  true,
 	}

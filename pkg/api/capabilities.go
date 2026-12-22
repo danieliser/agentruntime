@@ -136,6 +136,9 @@ type approvalCapabilities struct {
 	Events         []string `json:"events"`
 	ExpiredCode    string   `json:"expired_code"`
 	DecisionActor  bool     `json:"decision_actor"`
+	// Questions is true when listed approvals include questions, marked by
+	// kind "question" (answer them through the questions route).
+	Questions bool `json:"questions"`
 }
 
 // sessionMediaCapabilities reports how media is stored and whether a request
@@ -171,6 +174,7 @@ type v1Capabilities struct {
 	Skills                  skillCapabilities              `json:"skills"`
 	SessionMedia            sessionMediaCapabilities       `json:"session_media"`
 	Approvals               approvalCapabilities           `json:"approvals"`
+	Questions               questionCapabilities           `json:"questions"`
 	// Models is the default model catalog the dashboard offers per provider.
 	Models map[string]modelcatalog.Provider `json:"models"`
 	// CLIUpdates reports Docker image CLI versions, auto-update and pins.
@@ -278,6 +282,7 @@ func (s *Server) handleV1Capabilities(c *gin.Context) {
 		ListenerScope: s.listenerScope, Authentication: authentication,
 		SessionMedia: s.sessionMediaCapabilities(),
 		Approvals:    s.approvalCapabilities(),
+		Questions:    s.questionCapabilities(),
 		StructuredOutput: structuredOutputCapabilities{
 			Providers: providers, NativeEnforced: true, SchemaHash: "sha256",
 			DefaultMaxBytes: DefaultStructuredOutputMaxBytes, MaximumBytes: MaximumStructuredOutputBytes,

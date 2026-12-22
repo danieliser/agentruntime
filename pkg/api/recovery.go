@@ -71,6 +71,7 @@ func (s *Server) RestoreRecoveredSessions(recovered []*session.Session, confirme
 		if err := s.restoreDurableNativeSession(sess, *info); err != nil {
 			log.Printf("[session %s] durable recovery failed: %v", sess.ID, err)
 			_ = sess.Handle.Kill()
+			s.closeOrphanedRequests(sess.ID, info.Generation)
 			s.finalizeV1Session(sess.ID, runtime.ExitResult{Code: -1, Err: err}, err)
 			continue
 		}
@@ -307,6 +308,7 @@ func (s *Server) adoptRecoveredStartingGeneration(sess *session.Session, info ru
 }
 
 func (s *Server) recordRecoveredIndeterminate(sessionID string, generation int64, reason string) {
+	s.closeOrphanedRequests(sessionID, generation)
 	err := durable.NewError(durable.CodeIndeterminate, "reconcile_duplicate_generation", reason, nil)
 	if s.eventBroker != nil {
 		_, appendErr := s.eventBroker.IngestTerminal(context.Background(), eventstream.TerminalParams{
@@ -326,9 +328,9 @@ func (s *Server) reconcileMissingGenerations(discovered map[string]struct{}, con
 	for _, name := range confirmedRuntimes {
 		confirmed[name] = struct{}{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	sessions, err := s.durableStore.ListSessions(ctx)
+	listCtx, cancel := context.WithTimeout(context.Background(), reconcileListTimeout)
+	sessions, err := s.durableStore.ListSessions(listCtx)
+	cancel()
 	if err != nil {
 		log.Printf("durable startup reconciliation failed to list sessions: %v", err)
 		return
@@ -343,31 +345,54 @@ func (s *Server) reconcileMissingGenerations(discovered map[string]struct{}, con
 		if _, ok := discovered[recoveryGenerationKey(stored.ID, stored.ActiveGeneration)]; ok {
 			continue
 		}
-		generation, err := s.durableStore.GetGeneration(ctx, stored.ID, stored.ActiveGeneration)
-		if err != nil {
-			log.Printf("[session %s] startup reconciliation generation lookup failed: %v", stored.ID, err)
-			continue
-		}
-		if (stored.State == durable.StateStarting && generation.State == durable.GenerationExited) ||
-			strings.HasPrefix(generation.ContainerID, unstartedRuntimeIdentityPrefix) {
-			cause := durable.NewError(durable.CodeIndeterminate, "recover_wake", "wake admission ended without dispatch proof", nil)
-			if _, err := s.settleAdmittedSession(ctx, stored.ID, durable.StateIndeterminate, "indeterminate", cause); err != nil {
-				log.Printf("[session %s] settle stranded wake: %v", stored.ID, err)
-			}
-			continue
-		}
-		if generation.State.Terminal() {
-			continue
-		}
-		if _, err := s.durableStore.TransitionGeneration(ctx, durable.TransitionGenerationParams{
-			SessionID: stored.ID, Generation: generation.Number, From: generation.State,
-			To: durable.GenerationLost, At: time.Now().UTC(),
-		}); err != nil {
-			log.Printf("[session %s] mark missing generation %d lost: %v", stored.ID, generation.Number, err)
-			continue
-		}
-		log.Printf("[session %s] generation %d is missing after confirmed %s recovery; marked lost and eligible for explicit resume", stored.ID, generation.Number, stored.Runtime)
+		s.reconcileMissingGeneration(stored)
 	}
+}
+
+// Startup reconciliation deadlines. Each session gets its own, so a session
+// with a long event history or a slow store cannot use up the others' time.
+var (
+	reconcileListTimeout    = 10 * time.Second
+	reconcileSessionTimeout = 10 * time.Second
+)
+
+// reconcileMissingGeneration settles one session whose active generation has
+// no reattached provider. Nothing can answer that generation's requests, so
+// they end before its terminal event; a generation that already ended is
+// left as it is.
+func (s *Server) reconcileMissingGeneration(stored durable.Session) {
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileSessionTimeout)
+	generation, err := s.durableStore.GetGeneration(ctx, stored.ID, stored.ActiveGeneration)
+	cancel()
+	if err != nil {
+		log.Printf("[session %s] startup reconciliation generation lookup failed: %v", stored.ID, err)
+		return
+	}
+	strandedWake := (stored.State == durable.StateStarting && generation.State == durable.GenerationExited) ||
+		strings.HasPrefix(generation.ContainerID, unstartedRuntimeIdentityPrefix)
+	if !strandedWake && generation.State.Terminal() {
+		return
+	}
+	// The request scan reads every event of the session on its own deadline;
+	// what follows gets a fresh one.
+	s.closeOrphanedRequests(stored.ID, generation.Number)
+	ctx, cancel = context.WithTimeout(context.Background(), reconcileSessionTimeout)
+	defer cancel()
+	if strandedWake {
+		cause := durable.NewError(durable.CodeIndeterminate, "recover_wake", "wake admission ended without dispatch proof", nil)
+		if _, err := s.settleAdmittedSession(ctx, stored.ID, durable.StateIndeterminate, "indeterminate", cause); err != nil {
+			log.Printf("[session %s] settle stranded wake: %v", stored.ID, err)
+		}
+		return
+	}
+	if _, err := s.durableStore.TransitionGeneration(ctx, durable.TransitionGenerationParams{
+		SessionID: stored.ID, Generation: generation.Number, From: generation.State,
+		To: durable.GenerationLost, At: time.Now().UTC(),
+	}); err != nil {
+		log.Printf("[session %s] mark missing generation %d lost: %v", stored.ID, generation.Number, err)
+		return
+	}
+	log.Printf("[session %s] generation %d is missing after confirmed %s recovery; marked lost and eligible for explicit resume", stored.ID, generation.Number, stored.Runtime)
 }
 
 func recoveryGenerationKey(sessionID string, generation int64) string {
@@ -424,10 +449,12 @@ func (s *Server) restoreDurableNativeSession(sess *session.Session, info runtime
 		AgentName: stored.Agent, Request: &manifest,
 	}
 	var active activeNativeSessionRef
+	restoredClocks := s.storedRequestClocks(manifest)
+	restoredClocks.Restored = s.restoredRequests(stored.ID, generation.Number)
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, provider, generation.Number, generation.ProviderID,
 		"", s.diagnosticLog(manifest), !manifest.Interactive && !containerLease.Maintain,
-		true, nativePolicy(manifest), s.storedApprovalTimeout(manifest), manifest.StructuredOutput, s.eventBroker,
+		true, nativePolicy(manifest), restoredClocks.awaiting(&active), manifest.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
 			if current == nil {

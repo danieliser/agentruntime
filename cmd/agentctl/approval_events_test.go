@@ -50,3 +50,40 @@ func TestApprovalEventSummaries(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionEventSummaries(t *testing.T) {
+	// A question also has approval.requested, which is what wait matches; the
+	// question.* events are shown but never wake a wait a second time.
+	if got := matchingReason(approvalStreamEvent("question.requested", `{"request_id":"q1"}`)); got != "" {
+		t.Fatalf("question.requested matched %q", got)
+	}
+	got := summarizeEvents([]streamEvent{
+		approvalStreamEvent("approval.requested", `{"request_id":"q1","kind":"question","summary":{"tool_name":"AskUserQuestion"}}`),
+		approvalStreamEvent("question.requested", `{"request_id":"q1","expires_at":"2026-12-21T18:05:00Z","questions":[{"id":"1","question":"Which database?"},{"id":"2","question":"Extras?"}]}`),
+		approvalStreamEvent("question.answered", `{"request_id":"q1","decision":"answer","actor":"dana","answers":{"1":["Postgres"],"2":["Cache"]}}`),
+		approvalStreamEvent("question.answered", `{"request_id":"q2","decision":"decline","delivery_unknown":true}`),
+		approvalStreamEvent("question.expired", `{"request_id":"q3"}`),
+		approvalStreamEvent("question.cancelled", `{"request_id":"q4","reason":"agentd_restarted"}`),
+	}, false)
+	for _, want := range []string{
+		`[approval.requested "q1" (question) AskUserQuestion]`,
+		`[question.requested "q1" Which database? (+1 more) (expires 2026-12-21T18:05:00Z)]`,
+		`[question.answered "q1" answered 2 by dana]`,
+		`[question.answered "q2" decline (delivery unknown)]`,
+		`[question.expired "q3" declined by agentd]`,
+		`[question.cancelled "q4" agentd_restarted]`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestWaitNoticeNamesQuestions(t *testing.T) {
+	questions := approvalList{Approvals: []json.RawMessage{json.RawMessage(`{"kind":"question"}`)}}
+	mixed := approvalList{Approvals: []json.RawMessage{json.RawMessage(`{"kind":"question"}`), json.RawMessage(`{"kind":"approval"}`)}}
+	old := approvalList{Approvals: []json.RawMessage{json.RawMessage(`{"request_id":1}`)}}
+	if !onlyQuestions(questions) || onlyQuestions(mixed) || onlyQuestions(old) || onlyQuestions(approvalList{}) {
+		t.Fatal("onlyQuestions")
+	}
+}
