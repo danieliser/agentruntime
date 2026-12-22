@@ -121,31 +121,45 @@ func AttachNativeSessionIO(
 	turnCompleted := false
 	turnFailed := false
 	var drains sync.WaitGroup
+	// trackRequest records the request a provider record opened or withdrew
+	// and releases a new request to listing and expiry. It runs after the
+	// record is stored, or after storing it failed: a request whose provider
+	// record could not be stored is still answered or declined, so the
+	// provider is not left waiting for the session timeout.
+	trackRequest := func(record nativeprotocol.Record) {
+		if record.Approval != nil {
+			if err := recordApproval(context.Background(), broker, sess.ID, generation, provider, *record.Approval, nil, record.Timestamp); err != nil {
+				log.Printf("[session %s] approval %s request event not recorded: %v", sess.ID, string(record.Approval.RequestID), err)
+			}
+			transport.MarkApprovalRecorded(record.Approval.RequestID)
+		}
+		if record.ApprovalEnded != nil {
+			recordApprovalOutcome(*record.ApprovalEnded)
+		}
+	}
 	drainRecords := func(records <-chan nativeprotocol.Record) {
 		defer drains.Done()
 		for record := range records {
 			ingestMu.Lock()
-			if ingestErr == nil {
+			if ingestErr != nil {
+				// Provider records are no longer stored, but a request must
+				// still be answerable, expire on its clock and end once.
+				trackRequest(record)
+			} else {
 				event, err := broker.Ingest(context.Background(), eventstream.IngestParams{
 					SessionID: sess.ID, Generation: generation, Record: record,
 				})
 				if err != nil {
 					ingestErr = err
+					log.Printf("[session %s] provider record not stored; later records are not stored either: %v", sess.ID, err)
+					trackRequest(record)
 				} else {
 					if collector != nil && structuredErr == nil {
 						structuredErr = collector.Observe(event.Type, event.Payload)
 					}
-					if record.Approval != nil {
-						if err := recordApproval(context.Background(), broker, sess.ID, generation, provider, *record.Approval, nil, record.Timestamp); err != nil {
-							log.Printf("[session %s] approval %s request event not recorded: %v", sess.ID, string(record.Approval.RequestID), err)
-						}
-						// Listing and expiry wait for this, so AgentD's events
-						// follow the provider record that opened the request.
-						transport.MarkApprovalRecorded(record.Approval.RequestID)
-					}
-					if record.ApprovalEnded != nil {
-						recordApprovalOutcome(*record.ApprovalEnded)
-					}
+					// Listing and expiry wait for this, so AgentD's events
+					// follow the provider record that opened the request.
+					trackRequest(record)
 					kept := record.Raw
 					if diagnostics.discard {
 						// The replay buffer and log outlive the turn.

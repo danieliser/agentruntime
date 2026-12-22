@@ -113,7 +113,9 @@ type RequestConfig struct {
 	Observer func(ApprovalOutcome)
 	// HoldUntilRecorded keeps a new request out of PendingApprovals and away
 	// from expiry until MarkApprovalRecorded, so AgentD's lifecycle events
-	// always follow the provider record that opened the request.
+	// follow the provider record that opened the request. The owner must
+	// call MarkApprovalRecorded even when storing that record failed, or the
+	// request is never answerable and never expires.
 	HoldUntilRecorded bool
 	// Restored lists requests of this generation AgentD recorded before a
 	// restart. Open ones keep their original clock; ended ones are not
@@ -190,7 +192,7 @@ func (tr *StreamTransport) ConfigureRequests(config RequestConfig) {
 }
 
 // MarkApprovalRecorded releases a held request once its provider record and
-// AgentD's requested event are stored.
+// AgentD's requested event are stored, or storing them failed.
 func (tr *StreamTransport) MarkApprovalRecorded(id json.RawMessage) {
 	key := approvalKey(id)
 	tr.mu.Lock()
