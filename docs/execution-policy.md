@@ -69,6 +69,88 @@ content object. Data-entry and URL forms remain unsupported for acceptance;
 they may be declined or cancelled. Requests are never approved automatically,
 and a decision cannot be replayed after it has been sent.
 
+### Approval timeout
+
+A pending request waits for a decision for the session's approval timeout, then
+AgentD sends the provider the same decline a human `decline` sends (Claude
+`behavior: deny`; Codex `decision: decline`, `action: decline` for MCP
+elicitation, an RPC error for permission requests).
+
+- Daemon default: `--approval-timeout` or `AGENTD_APPROVAL_TIMEOUT` (Go
+  duration), default `5m`.
+- Per session: `approval_timeout` in the session request, beside `timeout`.
+  Omitted uses the daemon default.
+- Bounds: `1s` to `24h`. An explicit `approval_timeout` longer than the
+  session's `timeout` is rejected with `invalid_argument`, because the session
+  timeout stops the provider while it waits. To let a request wait until the
+  session ends, set both to the same value. The daemon default is not checked
+  against each session's `timeout`; the session timeout still applies.
+- The session `timeout` is not paused while a request waits. For a session
+  without a maintained lease it runs from the start of the generation; with a
+  maintained lease it runs per turn.
+- `GET /api/v1/capabilities` reports `approvals`: `request_field`,
+  `default_timeout`, `minimum_timeout`, `maximum_timeout`, `bounded_by`,
+  `events`, `expired_code` and `decision_actor`.
+
+```json
+{
+  "idempotency_key": "flow-run-42",
+  "agent": "claude",
+  "runtime": "docker",
+  "prompt": "Apply the migration",
+  "timeout": "8h",
+  "approval_timeout": "4h",
+  "provider_permissions": {"mode": "restricted", "approval_policy": "on-request"}
+}
+```
+
+Each listed approval in `GET /api/v1/sessions/:id/approvals` carries
+`requested_at`, `expires_at` and `timeout` next to the existing fields. A
+decision (`POST /api/v1/sessions/:id/approvals`) may add `actor`, printable
+text of at most 128 bytes, which AgentD repeats in `approval.resolved`. A
+decision on a request that already expired returns `409` with code
+`approval_expired` and says whether the decline reached the provider; one on a
+cancelled request returns `409 invalid_state`.
+
+What limits a wait: static inspection of Claude Code 2.1.353 and Codex 0.177.3
+found no timeout setting or deadline field for Claude `can_use_tool` or Codex
+`item/*/requestApproval`, so AgentD's approval timeout and the session
+`timeout` are the limits AgentD knows of. An MCP elicitation that an MCP server
+raises inside a tool call can also be ended first by that tool call's own
+timeout (Codex `tool_timeout_sec`). These ceilings were not exercised against a
+live provider.
+
+### Approval events
+
+AgentD appends its own events for each request on the `control` stream,
+through the session's sequence, so `GET /api/v1/sessions/:id/events` replay and
+the WebSocket carry them like every other event. They follow the provider's own
+`control.approval.request` record and are written at most once per request and
+generation, with at most one of `resolved`, `expired` and `cancelled`.
+
+| Type | When | Payload beyond `request_id`, `method`, `provider` |
+| --- | --- | --- |
+| `approval.requested` | AgentD starts the approval clock | `requested_at`, `expires_at`, `timeout`, `can_accept`, `warning`, `summary` |
+| `approval.resolved` | a client decision reached the provider | `decision`, `decided_by: "client"`, `actor` |
+| `approval.expired` | nobody answered in time | `decision: "decline"`, `decided_by: "agentd"`, `reason: "timeout"`, `provider_notified`, `expires_at`, `timeout` |
+| `approval.cancelled` | the provider withdrew it or exited | `reason`: `provider_withdrew` or `session_ended` |
+
+`summary` copies only named string fields, each cut to 512 bytes
+(`truncated: true` when cut): `tool_name`, `tool_use_id`, `command`,
+`description`, `file_path` and the names, never the values, of a Claude tool's
+other input fields (`input_keys`); for Codex `item_id`, `command`, `cwd`,
+`reason`, `file_path` (`grantRoot`), `server_name`, `message` and `mode`. The
+provider's full request stays in its `control.approval.request` event.
+`provider_notified: false` means the decline could not be written; AgentD then
+stops the provider rather than leave it waiting. `control.approval.requested`
+and `control.approval.dispatched` remain the idempotency and delivery record of
+a client decision.
+
+Provider withdrawals are Claude `control_cancel_request` and Codex
+`serverRequest/resolved` for a request still pending. A withdrawn or ended
+request is no longer listed, and a reattached Docker provider's replay of a
+request that already ended does not list it again.
+
 ## Coding provider permissions
 
 `provider_permissions` selects provider-native coding controls. It is not the

@@ -183,6 +183,10 @@ func (s *Server) setMaintainedNativeTransport(
 	return active
 }
 
+// clearNativeTransport detaches an exited transport and then waits for a
+// control already in flight (an approval decision or input, each bounded by
+// its own 5s write deadline) so its durable events land before the caller
+// finalizes the session.
 func (s *Server) clearNativeTransport(sessionID string, active *activeNativeSession) {
 	if active != nil && active.lease != nil {
 		active.lease.Close()
@@ -192,6 +196,10 @@ func (s *Server) clearNativeTransport(sessionID string, active *activeNativeSess
 		delete(s.native, sessionID)
 	}
 	s.nativeMu.Unlock()
+	if active != nil {
+		active.controlMu.Lock()
+		active.controlMu.Unlock()
+	}
 }
 
 func (s *Server) expireMaintainedNativeSession(sessionID string, generation int64, active *activeNativeSession) {

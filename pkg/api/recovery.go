@@ -427,7 +427,7 @@ func (s *Server) restoreDurableNativeSession(sess *session.Session, info runtime
 	if err := AttachNativeSessionIO(
 		sess, s.logDir, provider, generation.Number, generation.ProviderID,
 		"", s.diagnosticLog(manifest), !manifest.Interactive && !containerLease.Maintain,
-		true, nativePolicy(manifest), manifest.StructuredOutput, s.eventBroker,
+		true, nativePolicy(manifest), s.storedApprovalTimeout(manifest), manifest.StructuredOutput, s.eventBroker,
 		func() string {
 			current := active.Load()
 			if current == nil {

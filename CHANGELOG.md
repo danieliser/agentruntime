@@ -4,6 +4,15 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.7] - 2026-12-21
+
+- Approval timeout is configurable. The daemon default stays 5 minutes and can be set with `--approval-timeout` or `AGENTD_APPROVAL_TIMEOUT`; a session can set `approval_timeout` (1s to 24h, no longer than its `timeout`). Listed approvals carry `requested_at`, `expires_at` and `timeout`. Capabilities report `approvals`.
+- The session event stream records `approval.requested` (bounded summary, `expires_at`, `can_accept`, `warning`), `approval.resolved` (decision, optional caller-supplied `actor`), `approval.expired` (the decline AgentD sent and whether it was delivered) and `approval.cancelled` (`provider_withdrew` or `session_ended`). They replay from `GET /events` and stream over the WebSocket.
+- Changed for existing clients: a decision on an expired approval used to return `409 invalid_state` and now returns `409 approval_expired`; a decision on a request the provider already withdrew used to return 202 and now returns `409 invalid_state`.
+- A decision on an expired approval is refused with `409 approval_expired`. Provider withdrawals (Claude `control_cancel_request`, Codex `serverRequest/resolved`) remove the request instead of leaving it to expire, and a reattached Docker provider's replay of an ended request is no longer listed.
+- Session finalization waits for a control already in flight, so a decision's durable events are kept when the provider exits right after it.
+- `agentctl wait --until approval` wakes on `approval.requested`, and no longer on Claude control requests that are not tool approvals. `since` and `wait` show approval events in one line, and the pending-approval notice gives the soonest expiry.
+
 ## [2.6.6] - 2026-12-07
 
 - Adds opt-in `agentctl run --discard-media` (API `discard_media`) for Docker Claude and Codex sessions: media is usable while the session runs, stored events and logs keep only discarded markers, and AgentD deletes its copies, including the provider-state volume, when the session ends. Capabilities report `session_media`. Nothing changes without the flag.

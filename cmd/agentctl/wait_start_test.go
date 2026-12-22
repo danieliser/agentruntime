@@ -55,7 +55,7 @@ func (f *fakeSession) handler() http.Handler {
 		case strings.HasSuffix(r.URL.Path, "/approvals"):
 			list := make([]map[string]any, f.approvals)
 			for i := range list {
-				list[i] = map[string]any{"request_id": i + 1}
+				list[i] = map[string]any{"request_id": i + 1, "expires_at": "2026-12-21T18:05:00Z"}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"session_id": "s1", "approvals": list}})
 		case strings.HasSuffix(r.URL.Path, "/events"):
@@ -148,7 +148,7 @@ func TestWaitNewCallerReportsPendingApprovalAtOnce(t *testing.T) {
 	srv := f.server(t)
 	ctx, out := waitContext(srv, "late", nil)
 	err := cmdWait(ctx, []string{"s1", "--cursor-dir", t.TempDir(), "--until", "approval,done", "--timeout", "2s"})
-	if ExitCode(err) != ExitCode(WaitReasonError("approval")) || !strings.Contains(out.String(), "waiting for approval") {
+	if ExitCode(err) != ExitCode(WaitReasonError("approval")) || !strings.Contains(out.String(), "waiting for approval (expires 2026-12-21T18:05:00Z)") {
 		t.Fatalf("err=%v out=%q", err, out)
 	}
 }

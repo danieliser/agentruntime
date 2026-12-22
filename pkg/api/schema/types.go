@@ -46,6 +46,10 @@ type SessionRequest struct {
 
 	// Timing
 	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"` // duration string: "5m", "1h30m" (default: "5m")
+	// ApprovalTimeout is how long a provider approval request stays pending
+	// before AgentD declines it (duration string, 1s to 24h, at most Timeout).
+	// Omitted uses the daemon default (--approval-timeout, 5m unless set).
+	ApprovalTimeout string `json:"approval_timeout,omitempty" yaml:"approval_timeout,omitempty"`
 
 	// Session behavior
 	PTY           bool   `json:"pty,omitempty"            yaml:"pty,omitempty"`            // allocate PTY for interactive agents

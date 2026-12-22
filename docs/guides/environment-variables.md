@@ -93,6 +93,17 @@ provider transcripts it manages and portable resume bundles. Live subscribers
 still receive the provider's records unchanged. `false` stores media as
 received (the 2.6.3 behaviour).
 
+### `AGENTD_APPROVAL_TIMEOUT`
+
+**Type:** Go duration
+**Default:** `5m` (minimum `1s`, maximum `24h`)
+**Context:** daemon startup
+**Flag override:** `--approval-timeout`
+
+How long a provider approval request waits for a decision before AgentD
+declines it, for sessions that do not set `approval_timeout`. The session's own
+`timeout` still applies.
+
 ## Sidecar (`agentruntime-sidecar`)
 
 Variables that control sidecar startup and agent backend behavior inside the container.
@@ -352,6 +363,7 @@ export AGENTRUNTIME_PORT=9090
 | `XDG_DATA_HOME` | inherited only | path | platform-dependent | No |
 | `DOCKER_HOST` | daemon | URL | empty | No |
 | `AGENTD_REDACT_MEDIA` | daemon | bool | `true` | No |
+| `AGENTD_APPROVAL_TIMEOUT` | daemon | duration | `5m` | No |
 | `AGENT_CMD` | sidecar | JSON array | empty | Yes |
 | `AGENT_CONFIG` | sidecar | JSON object | empty | No |
 | `AGENT_PROMPT` | sidecar | string | empty | No |
