@@ -18,7 +18,9 @@ const requestRecoveryTimeout = 30 * time.Second
 // container that is gone, or a recovery that failed): nothing can answer
 // those requests any more. A decision whose delivery was proven before the
 // restart is recorded as resolved; the rest are cancelled with reason
-// "agentd_restarted". Call it before the generation's terminal event, if any.
+// "agentd_restarted". Call it before the generation's terminal event; once
+// that event exists it records nothing. It reads events on its own deadline
+// (requestRecoveryTimeout), not the caller's.
 func (s *Server) closeOrphanedRequests(sessionID string, generation int64) {
 	s.reconcileRecordedRequests(sessionID, generation, false)
 }
@@ -37,13 +39,29 @@ func (s *Server) reconcileRecordedRequests(sessionID string, generation int64, r
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), requestRecoveryTimeout)
 	defer cancel()
-	recorded, err := s.eventBroker.RecordedRequests(ctx, sessionID, generation)
+	recorded, terminal, err := s.eventBroker.RecordedRequests(ctx, sessionID, generation)
 	if err != nil {
 		log.Printf("[session %s] generation %d request recovery could not read events: %v", sessionID, generation, err)
 		return nil
 	}
 	if len(recorded) == 0 {
 		return nil
+	}
+	if terminal {
+		// Nothing is recorded after a generation's terminal event; none of
+		// its requests can be reopened either.
+		restored := make([]nativeprotocol.RestoredRequest, 0, len(recorded))
+		for _, r := range recorded {
+			p := recordedPending(r)
+			restored = append(restored, nativeprotocol.RestoredRequest{
+				RequestID: p.RequestID, Method: p.Method, Kind: p.Kind,
+				RequestedAt: p.RequestedAt, ExpiresAt: p.ExpiresAt, Timeout: p.Timeout, Ended: true,
+			})
+			if r.Open() {
+				log.Printf("[session %s] generation %d request %s has no outcome but the generation already ended; not recorded", sessionID, generation, string(p.RequestID))
+			}
+		}
+		return restored
 	}
 	stored, err := s.durableStore.GetSession(ctx, sessionID)
 	if err != nil {

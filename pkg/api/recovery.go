@@ -328,9 +328,9 @@ func (s *Server) reconcileMissingGenerations(discovered map[string]struct{}, con
 	for _, name := range confirmedRuntimes {
 		confirmed[name] = struct{}{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	sessions, err := s.durableStore.ListSessions(ctx)
+	listCtx, cancel := context.WithTimeout(context.Background(), reconcileListTimeout)
+	sessions, err := s.durableStore.ListSessions(listCtx)
+	cancel()
 	if err != nil {
 		log.Printf("durable startup reconciliation failed to list sessions: %v", err)
 		return
@@ -345,34 +345,54 @@ func (s *Server) reconcileMissingGenerations(discovered map[string]struct{}, con
 		if _, ok := discovered[recoveryGenerationKey(stored.ID, stored.ActiveGeneration)]; ok {
 			continue
 		}
-		generation, err := s.durableStore.GetGeneration(ctx, stored.ID, stored.ActiveGeneration)
-		if err != nil {
-			log.Printf("[session %s] startup reconciliation generation lookup failed: %v", stored.ID, err)
-			continue
-		}
-		// No provider of this generation is reattached, so nothing can answer
-		// its requests.
-		s.closeOrphanedRequests(stored.ID, generation.Number)
-		if (stored.State == durable.StateStarting && generation.State == durable.GenerationExited) ||
-			strings.HasPrefix(generation.ContainerID, unstartedRuntimeIdentityPrefix) {
-			cause := durable.NewError(durable.CodeIndeterminate, "recover_wake", "wake admission ended without dispatch proof", nil)
-			if _, err := s.settleAdmittedSession(ctx, stored.ID, durable.StateIndeterminate, "indeterminate", cause); err != nil {
-				log.Printf("[session %s] settle stranded wake: %v", stored.ID, err)
-			}
-			continue
-		}
-		if generation.State.Terminal() {
-			continue
-		}
-		if _, err := s.durableStore.TransitionGeneration(ctx, durable.TransitionGenerationParams{
-			SessionID: stored.ID, Generation: generation.Number, From: generation.State,
-			To: durable.GenerationLost, At: time.Now().UTC(),
-		}); err != nil {
-			log.Printf("[session %s] mark missing generation %d lost: %v", stored.ID, generation.Number, err)
-			continue
-		}
-		log.Printf("[session %s] generation %d is missing after confirmed %s recovery; marked lost and eligible for explicit resume", stored.ID, generation.Number, stored.Runtime)
+		s.reconcileMissingGeneration(stored)
 	}
+}
+
+// Startup reconciliation deadlines. Each session gets its own, so a session
+// with a long event history or a slow store cannot use up the others' time.
+var (
+	reconcileListTimeout    = 10 * time.Second
+	reconcileSessionTimeout = 10 * time.Second
+)
+
+// reconcileMissingGeneration settles one session whose active generation has
+// no reattached provider. Nothing can answer that generation's requests, so
+// they end before its terminal event; a generation that already ended is
+// left as it is.
+func (s *Server) reconcileMissingGeneration(stored durable.Session) {
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileSessionTimeout)
+	generation, err := s.durableStore.GetGeneration(ctx, stored.ID, stored.ActiveGeneration)
+	cancel()
+	if err != nil {
+		log.Printf("[session %s] startup reconciliation generation lookup failed: %v", stored.ID, err)
+		return
+	}
+	strandedWake := (stored.State == durable.StateStarting && generation.State == durable.GenerationExited) ||
+		strings.HasPrefix(generation.ContainerID, unstartedRuntimeIdentityPrefix)
+	if !strandedWake && generation.State.Terminal() {
+		return
+	}
+	// The request scan reads every event of the session on its own deadline;
+	// what follows gets a fresh one.
+	s.closeOrphanedRequests(stored.ID, generation.Number)
+	ctx, cancel = context.WithTimeout(context.Background(), reconcileSessionTimeout)
+	defer cancel()
+	if strandedWake {
+		cause := durable.NewError(durable.CodeIndeterminate, "recover_wake", "wake admission ended without dispatch proof", nil)
+		if _, err := s.settleAdmittedSession(ctx, stored.ID, durable.StateIndeterminate, "indeterminate", cause); err != nil {
+			log.Printf("[session %s] settle stranded wake: %v", stored.ID, err)
+		}
+		return
+	}
+	if _, err := s.durableStore.TransitionGeneration(ctx, durable.TransitionGenerationParams{
+		SessionID: stored.ID, Generation: generation.Number, From: generation.State,
+		To: durable.GenerationLost, At: time.Now().UTC(),
+	}); err != nil {
+		log.Printf("[session %s] mark missing generation %d lost: %v", stored.ID, generation.Number, err)
+		return
+	}
+	log.Printf("[session %s] generation %d is missing after confirmed %s recovery; marked lost and eligible for explicit resume", stored.ID, generation.Number, stored.Runtime)
 }
 
 func recoveryGenerationKey(sessionID string, generation int64) string {

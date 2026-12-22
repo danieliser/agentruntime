@@ -44,11 +44,13 @@ func (r RecordedRequest) Open() bool {
 const historyPageSize = 500
 
 // RecordedRequests scans a session's events for the requests of one
-// generation, in the order they were requested. It reads every event of the
-// session, so callers use it once per generation (recovery), not per request.
-func (broker *Broker) RecordedRequests(ctx context.Context, sessionID string, generation int64) ([]RecordedRequest, error) {
+// generation, in the order they were requested, and reports whether that
+// generation already has its terminal event (after which nothing may be
+// recorded for it). It reads every event of the session, so callers use it
+// once per generation (recovery), not per request.
+func (broker *Broker) RecordedRequests(ctx context.Context, sessionID string, generation int64) ([]RecordedRequest, bool, error) {
 	if broker == nil || broker.store == nil {
-		return nil, durable.NewError(durable.CodeInvalidState, "recorded_requests", "durable store is required", nil)
+		return nil, false, durable.NewError(durable.CodeInvalidState, "recorded_requests", "durable store is required", nil)
 	}
 	byKey := map[string]*RecordedRequest{}
 	var order []string
@@ -66,15 +68,19 @@ func (broker *Broker) RecordedRequests(ctx context.Context, sessionID string, ge
 		return r
 	}
 	after := int64(0)
+	terminal := false
 	for {
 		page, err := broker.store.ListEvents(ctx, durable.EventQuery{SessionID: sessionID, AfterSequence: after, Limit: historyPageSize})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, event := range page.Events {
 			after = event.Sequence
 			if event.Generation != generation {
 				continue
+			}
+			if event.Stream == durable.StreamTerminal {
+				terminal = true
 			}
 			family, phase, ok := strings.Cut(event.Type, ".")
 			switch {
@@ -129,5 +135,5 @@ func (broker *Broker) RecordedRequests(ctx context.Context, sessionID string, ge
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].RequestedAt.Before(out[j].RequestedAt) })
-	return out, nil
+	return out, terminal, nil
 }

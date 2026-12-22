@@ -155,7 +155,7 @@ func TestQuestionEventsAreAFamilyBesideApprovals(t *testing.T) {
 	if _, found, err := broker.ApprovalOutcome(ctx, "session-approval", 1, json.RawMessage(`"r1"`)); err != nil || found {
 		t.Fatalf("question outcome leaked into approvals: %v %v", found, err)
 	}
-	recorded, err := broker.RecordedRequests(ctx, "session-approval", 1)
+	recorded, _, err := broker.RecordedRequests(ctx, "session-approval", 1)
 	if err != nil || len(recorded) != 1 || !recorded[0].Question || !recorded[0].QuestionEnded || recorded[0].ApprovalEnded || !recorded[0].Open() {
 		t.Fatalf("recorded %+v err %v", recorded, err)
 	}
