@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/danieliser/agentruntime/pkg/durable"
@@ -22,11 +23,32 @@ const (
 	ApprovalCancelled = "cancelled"
 )
 
-var approvalOutcomePhases = []string{ApprovalResolved, ApprovalExpired, ApprovalCancelled}
+// Question lifecycle phases, appended as "question.<phase>" for requests that
+// ask the user a question, beside that request's approval.* events. A
+// question has at most one of answered, expired and cancelled.
+const (
+	QuestionRequested = "requested"
+	QuestionAnswered  = "answered"
+	QuestionExpired   = "expired"
+	QuestionCancelled = "cancelled"
+)
 
-// ApprovalParams describes one AgentD approval lifecycle event. Payload is the
-// complete, already bounded event body.
+// Event families.
+const (
+	FamilyApproval = "approval"
+	FamilyQuestion = "question"
+)
+
+var familyOutcomes = map[string][]string{
+	FamilyApproval: {ApprovalResolved, ApprovalExpired, ApprovalCancelled},
+	FamilyQuestion: {QuestionAnswered, QuestionExpired, QuestionCancelled},
+}
+
+// ApprovalParams describes one AgentD approval or question lifecycle event.
+// Payload is the complete, already bounded event body.
 type ApprovalParams struct {
+	// Family is "approval" (the default when empty) or "question".
+	Family     string
 	SessionID  string
 	Generation int64
 	RequestID  json.RawMessage
@@ -35,32 +57,34 @@ type ApprovalParams struct {
 	Payload    json.RawMessage
 }
 
-// IngestApproval appends an approval lifecycle event through the session's
-// sequence allocator. It is idempotent by request and phase: a repeat returns
+// IngestApproval appends a lifecycle event through the session's sequence
+// allocator. It is idempotent by family, request and phase: a repeat returns
 // the first event unchanged with created false, and so does any terminal phase
-// once the request already has an outcome.
+// once the request already has an outcome in that family.
 func (broker *Broker) IngestApproval(ctx context.Context, params ApprovalParams) (durable.Event, bool, error) {
 	const op = "ingest_approval_event"
 	if broker == nil || broker.store == nil {
 		return durable.Event{}, false, durable.NewError(durable.CodeInvalidState, op, "durable store is required", nil)
 	}
-	key := nativeprotocol.ApprovalKey(params.RequestID)
-	known := params.Phase == ApprovalRequested
-	for _, phase := range approvalOutcomePhases {
-		known = known || params.Phase == phase
+	family := params.Family
+	if family == "" {
+		family = FamilyApproval
 	}
+	outcomes, knownFamily := familyOutcomes[family]
+	key := nativeprotocol.ApprovalKey(params.RequestID)
+	known := knownFamily && (params.Phase == ApprovalRequested || slices.Contains(outcomes, params.Phase))
 	if params.SessionID == "" || params.Generation < 1 || params.Timestamp.IsZero() || key == "" || !known || len(params.Payload) == 0 || !json.Valid(params.Payload) {
-		return durable.Event{}, false, durable.NewError(durable.CodeInvalidArgument, op, "session, generation, timestamp, request ID, known phase and JSON payload are required", nil)
+		return durable.Event{}, false, durable.NewError(durable.CodeInvalidArgument, op, "session, generation, timestamp, request ID, known family and phase, and JSON payload are required", nil)
 	}
 	state := broker.session(params.SessionID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	candidates := []string{params.Phase}
 	if params.Phase != ApprovalRequested {
-		candidates = approvalOutcomePhases
+		candidates = outcomes
 	}
 	for _, phase := range candidates {
-		existing, err := broker.store.GetEventByID(ctx, approvalEventID(params.SessionID, params.Generation, key, phase))
+		existing, err := broker.store.GetEventByID(ctx, requestEventID(family, params.SessionID, params.Generation, key, phase))
 		if err == nil {
 			return existing, false, nil
 		}
@@ -73,9 +97,9 @@ func (broker *Broker) IngestApproval(ctx context.Context, params ApprovalParams)
 		return durable.Event{}, false, err
 	}
 	result, err := broker.store.AppendEvent(ctx, durable.AppendEventParams{
-		SchemaVersion: SchemaVersion, EventID: approvalEventID(params.SessionID, params.Generation, key, params.Phase),
+		SchemaVersion: SchemaVersion, EventID: requestEventID(family, params.SessionID, params.Generation, key, params.Phase),
 		SessionID: params.SessionID, Generation: params.Generation, Timestamp: params.Timestamp,
-		Type: "approval." + params.Phase, Stream: durable.StreamControl,
+		Type: family + "." + params.Phase, Stream: durable.StreamControl,
 		Payload: payload, Raw: payload,
 	})
 	if err != nil {
@@ -95,12 +119,19 @@ func (broker *Broker) IngestApproval(ctx context.Context, params ApprovalParams)
 // ApprovalOutcome returns the terminal approval event of one request in a
 // generation, if it has one.
 func (broker *Broker) ApprovalOutcome(ctx context.Context, sessionID string, generation int64, requestID json.RawMessage) (durable.Event, bool, error) {
+	return broker.RequestOutcome(ctx, FamilyApproval, sessionID, generation, requestID)
+}
+
+// RequestOutcome returns the terminal event of one request in a family and
+// generation, if it has one.
+func (broker *Broker) RequestOutcome(ctx context.Context, family, sessionID string, generation int64, requestID json.RawMessage) (durable.Event, bool, error) {
 	key := nativeprotocol.ApprovalKey(requestID)
-	if broker == nil || broker.store == nil || key == "" {
-		return durable.Event{}, false, durable.NewError(durable.CodeInvalidArgument, "approval_outcome", "durable store and request ID are required", nil)
+	outcomes, ok := familyOutcomes[family]
+	if broker == nil || broker.store == nil || key == "" || !ok {
+		return durable.Event{}, false, durable.NewError(durable.CodeInvalidArgument, "approval_outcome", "durable store, family and request ID are required", nil)
 	}
-	for _, phase := range approvalOutcomePhases {
-		event, err := broker.store.GetEventByID(ctx, approvalEventID(sessionID, generation, key, phase))
+	for _, phase := range outcomes {
+		event, err := broker.store.GetEventByID(ctx, requestEventID(family, sessionID, generation, key, phase))
 		if err == nil {
 			return event, true, nil
 		}
@@ -111,8 +142,10 @@ func (broker *Broker) ApprovalOutcome(ctx context.Context, sessionID string, gen
 	return durable.Event{}, false, nil
 }
 
-func approvalEventID(sessionID string, generation int64, key, phase string) string {
+// requestEventID keeps the 2.6.7 identity of approval events; questions use
+// their family name in the same slot.
+func requestEventID(family, sessionID string, generation int64, key, phase string) string {
 	digest := sha256.New()
-	_, _ = fmt.Fprintf(digest, "%s\x00%d\x00approval\x00%s\x00%s", sessionID, generation, key, phase)
+	_, _ = fmt.Fprintf(digest, "%s\x00%d\x00%s\x00%s\x00%s", sessionID, generation, family, key, phase)
 	return "evt_" + hex.EncodeToString(digest.Sum(nil))
 }

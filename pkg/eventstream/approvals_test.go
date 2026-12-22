@@ -121,3 +121,42 @@ func TestApprovalEventsSurviveSQLiteReopen(t *testing.T) {
 		t.Fatalf("expiry after a durable decision created %v err %v", created, err)
 	}
 }
+
+func TestQuestionEventsAreAFamilyBesideApprovals(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close() })
+	createStreamSession(t, ctx, store, "session-approval")
+	broker := New(store)
+	question := func(phase string, at int64) ApprovalParams {
+		p := approvalParams(phase, at, `{"request_id":"r1"}`)
+		p.Family = FamilyQuestion
+		return p
+	}
+	approval, _, err := broker.IngestApproval(ctx, approvalParams(ApprovalRequested, 300, `{"request_id":"r1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested, created, err := broker.IngestApproval(ctx, question(QuestionRequested, 300))
+	if err != nil || !created || requested.Type != "question.requested" || requested.EventID == approval.EventID {
+		t.Fatalf("question.requested %+v created %v err %v", requested, created, err)
+	}
+	if _, _, err := broker.IngestApproval(ctx, question(ApprovalResolved, 301)); err == nil {
+		t.Fatal("approval phase accepted in the question family")
+	}
+	answered, created, err := broker.IngestApproval(ctx, question(QuestionAnswered, 302))
+	if err != nil || !created || answered.Type != "question.answered" {
+		t.Fatalf("answered %+v created %v err %v", answered, created, err)
+	}
+	if again, created, err := broker.IngestApproval(ctx, question(QuestionExpired, 303)); err != nil || created || again.EventID != answered.EventID {
+		t.Fatalf("second question outcome %+v created %v err %v", again, created, err)
+	}
+	// The approval family keeps its own outcome slot.
+	if _, found, err := broker.ApprovalOutcome(ctx, "session-approval", 1, json.RawMessage(`"r1"`)); err != nil || found {
+		t.Fatalf("question outcome leaked into approvals: %v %v", found, err)
+	}
+	recorded, err := broker.RecordedRequests(ctx, "session-approval", 1)
+	if err != nil || len(recorded) != 1 || !recorded[0].Question || !recorded[0].QuestionEnded || recorded[0].ApprovalEnded || !recorded[0].Open() {
+		t.Fatalf("recorded %+v err %v", recorded, err)
+	}
+}
