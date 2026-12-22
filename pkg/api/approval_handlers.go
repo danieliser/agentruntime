@@ -159,9 +159,14 @@ func (s *Server) handleV1ApprovalDecision(c *gin.Context) {
 	}
 	// control.approval.dispatched is the delivery proof; approval.resolved is
 	// the lifecycle view of it, so a failure here does not fail the decision.
-	if stored, err := s.durableStore.GetSession(ctx, control.SessionID); err != nil {
+	// It gets its own deadline: the decision already reached the provider and
+	// left the pending map, so a client that disconnects or a request context
+	// that is nearly spent must not leave approval.requested without an outcome.
+	recCtx, recCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer recCancel()
+	if stored, err := s.durableStore.GetSession(recCtx, control.SessionID); err != nil {
 		log.Printf("[session %s] approval %s resolved event not recorded: %v", control.SessionID, string(req.RequestID), err)
-	} else if err := recordApproval(ctx, s.eventBroker, control.SessionID, control.Generation, nativeprotocol.Provider(stored.Agent), approval,
+	} else if err := recordApproval(recCtx, s.eventBroker, control.SessionID, control.Generation, nativeprotocol.Provider(stored.Agent), approval,
 		eventstream.ApprovalResolved, &approvalEvent{Decision: req.Decision, DecidedBy: "client", Actor: req.Actor}, time.Now().UTC()); err != nil {
 		log.Printf("[session %s] approval %s resolved event not recorded: %v", control.SessionID, string(req.RequestID), err)
 	}
