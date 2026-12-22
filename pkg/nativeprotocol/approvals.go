@@ -3,6 +3,7 @@ package nativeprotocol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"time"
@@ -408,7 +409,9 @@ func (tr *StreamTransport) AnswerQuestion(ctx context.Context, id json.RawMessag
 
 // respond claims a pending request before writing its response, exactly once.
 // A request the expiry worker claimed, or whose clock ran out, is refused
-// with CodeExpired; nothing is written for it.
+// with CodeExpired; nothing is written for it. Errors before the claim
+// (expired, not pending, invalid input, encode) are *Error and leave the
+// request pending; errors after it satisfy RequestClaimed.
 func (tr *StreamTransport) respond(ctx context.Context, op string, id json.RawMessage, encode func(PendingApproval) ([]byte, error)) error {
 	key := approvalKey(id)
 	if key == "" {
@@ -427,12 +430,21 @@ func (tr *StreamTransport) respond(ctx context.Context, op string, id json.RawMe
 	raw, err := encode(p)
 	if err != nil {
 		tr.mu.Unlock()
+		var native *Error
+		if !errors.As(err, &native) {
+			err = newError(CodeEncode, op, "encode response", err)
+		}
 		return err
 	}
 	// Claim before writing. Unknown delivery is not replayed as fresh consent.
+	// From here on the request is gone from the pending set, so every
+	// failure is reported as claimed: the caller owns its only outcome.
 	delete(tr.approvals, key)
 	tr.mu.Unlock()
-	return tr.writeMessages(ctx, op, [][]byte{raw})
+	if err := tr.writeMessages(ctx, op, [][]byte{raw}); err != nil {
+		return &ClaimedError{Err: err}
+	}
+	return nil
 }
 
 // LookupRequest reports one request: pending (as PendingApprovals lists it),

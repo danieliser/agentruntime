@@ -213,3 +213,37 @@ func TestReattachRestoresTheRecordedClock(t *testing.T) {
 		t.Fatalf("reattach cancelled a live request: %s", got)
 	}
 }
+
+// A decision that claimed the request and then failed (here the transport
+// closed while the decision waited for the write gate) records the request's
+// only outcome. A failure before the claim records nothing: the request is
+// still pending and its expiry will end it.
+func TestDecisionFailingAfterTheClaimRecordsOneOutcome(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		err      error
+		status   int
+		resolved int
+	}{
+		{"closed after the claim", &nativeprotocol.ClaimedError{Err: &nativeprotocol.Error{Code: nativeprotocol.CodeInvalidState, Message: "native input delivery is closed or uncertain"}}, 503, 1},
+		{"encode failure before the claim", &nativeprotocol.Error{Code: nativeprotocol.CodeEncode, Message: "encode response"}, 409, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, base, r := approvalServer(t)
+			f := &racingFixture{approvalFixture: *base, err: test.err, state: nativeprotocol.RequestPending}
+			s.native["s1"] = newActiveNativeSession(f)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("POST", "/sessions/s1/approvals", strings.NewReader(`{"request_id":42,"decision":"accept","idempotency_key":"k"}`)))
+			if w.Code != test.status {
+				t.Fatalf("status %d body %s", w.Code, w.Body.String())
+			}
+			got := eventPayloads(t, s.durableStore, "s1", "approval.resolved")
+			if len(got) != test.resolved {
+				t.Fatalf("resolved events %s", got)
+			}
+			if test.resolved == 1 && !strings.Contains(string(got[0]), `"delivery_unknown":true`) {
+				t.Fatalf("resolved %s", got[0])
+			}
+		})
+	}
+}

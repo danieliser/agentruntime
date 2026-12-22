@@ -121,21 +121,32 @@ func (s *Server) decideRequest(c *gin.Context, d requestDecision) {
 	if err := d.send(sendCtx, transport); err != nil {
 		var native *nativeprotocol.Error
 		switch {
+		case nativeprotocol.RequestClaimed(err):
+			// The transport took the request out of its pending set, so
+			// nothing else will end it: whatever failed after the claim, this
+			// decision records its only outcome.
+			d.outcome.DeliveryUnknown = true
+			s.recordDecision(control, request, d.outcome)
+			writeDurableError(c, durable.NewError(durable.CodeIndeterminate, d.op, "delivery unknown; do not replay", err))
 		case errors.As(err, &native) && native.Code == nativeprotocol.CodeExpired:
 			// Expiry claimed it between the check and the claim; nothing was written.
 			writeDurableError(c, s.expiredRefusal(ctx, control, d.family, request))
-		case errors.As(err, &native) && (native.Code == nativeprotocol.CodeInvalidState || native.Code == nativeprotocol.CodeInvalidArgument):
-			// Refused before any write: the request stays as it was.
+		case errors.As(err, &native):
+			// Refused before the claim: the request stays as it was, and its
+			// expiry or the session's end still records its outcome.
 			if endedErr := s.refuseEndedRequest(ctx, control, d.family, d.requestID); endedErr != nil {
 				writeDurableError(c, endedErr)
 				return
 			}
+			// An encode failure is invalid_state too: nothing was sent.
 			code := durable.CodeInvalidState
 			if native.Code == nativeprotocol.CodeInvalidArgument {
 				code = durable.CodeInvalidArgument
 			}
 			writeDurableError(c, durable.NewError(code, d.op, native.Message, nil))
 		default:
+			// A transport that does not say whether it claimed the request:
+			// assume it did, so the request cannot be left without an outcome.
 			d.outcome.DeliveryUnknown = true
 			s.recordDecision(control, request, d.outcome)
 			writeDurableError(c, durable.NewError(durable.CodeIndeterminate, d.op, "delivery unknown; do not replay", err))
