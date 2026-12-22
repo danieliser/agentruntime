@@ -13,7 +13,9 @@ Variables that control the `agentd` daemon process at startup.
 **Context:** daemon startup
 
 Root directory for the durable SQLite database, backup manifests, chat JSON and
-history, session logs, credentials, and materialized runtime configuration.
+history, session logs, credentials, materialized runtime configuration, and
+`question-answer.key` (the key for question answer digests; keep it with the
+database, or retries after a restore are refused as already answered).
 The `--data-dir` flag and this variable relocate the complete layout together.
 
 ```bash

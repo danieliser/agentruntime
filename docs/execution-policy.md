@@ -143,8 +143,8 @@ other input fields (`input_keys`); for Codex `item_id`, `command`, `cwd`,
 `reason`, `file_path` (`grantRoot`), `server_name`, `message` and `mode`. The
 provider's full request stays in its `control.approval.request` event.
 `delivery_unknown: true` means the decision left the pending set but AgentD
-cannot prove it reached the provider (the write failed or its delivery proof
-could not be stored); the same decision is refused with `503 indeterminate`
+cannot prove it reached the provider (the write failed, input closed while the
+decision waited to write, or its delivery proof could not be stored); the same decision is refused with `503 indeterminate`
 rather than sent twice. `provider_notified: false` means the decline could not be written; AgentD then
 stops the provider rather than leave it waiting. `control.approval.requested`
 and `control.approval.dispatched` remain the idempotency and delivery record of
@@ -159,7 +159,13 @@ Every `approval.requested` ends in exactly one outcome:
 
 - AgentD's events follow the provider record that opened the request: a new
   request is neither listed nor expired until that record and
-  `approval.requested` are stored.
+  `approval.requested` are stored. If storing the provider record fails, the
+  request is still listed, answered or declined at its timeout, and its
+  `approval.requested` and outcome are still recorded when the store accepts
+  them; only the provider record before them is missing.
+- A decision is refused before AgentD claims the request (not pending, invalid
+  answers) with `409` or `400`, and the request stays pending. Once claimed,
+  any failure records `approval.resolved` with `delivery_unknown: true`.
 - Listing (`GET .../approvals`) never ends a request. Only the expiry worker
   declines, and the provider's exit waits for it, so `approval.expired` lands
   before the session's terminal event.
@@ -169,6 +175,9 @@ Every `approval.requested` ends in exactly one outcome:
   provider, a Docker container that is gone, or a failed recovery) gets
   `approval.cancelled` with reason `agentd_restarted` for each open request, or
   `approval.resolved` when the decision was delivered before the restart.
+  Nothing is recorded after a generation's terminal event, and a generation
+  that already ended is left as it is. Each session is reconciled on its own
+  deadline, so a long event history does not hold up the others.
 - A reattached Docker generation keeps each open request's recorded clock
   (`requested_at`, `expires_at`), so the listing agrees with
   `approval.requested`; requests that already ended are not reopened or
@@ -231,8 +240,22 @@ approvals route).
 Each comes after its `approval.*` counterpart and follows the same
 exactly-one-outcome rules. `questions` keeps at most 16 questions with 32
 options, each string cut to 512 bytes. `answers` is cut the same way and never
-contains the answer to a `secret` question (its id maps to an empty list); the
-control record stores only a SHA-256 of the answers. `GET
+contains the answer to a `secret` question (its id maps to an empty list). The
+control record identifies the answers only by `answers_hmac`, an HMAC-SHA256
+under a key kept in the data directory (`question-answer.key`, mode 0600) and
+never in the store or its events, so a short secret cannot be recovered by
+testing guesses against it. The same answers retried after a restart still
+match. If the key file cannot be read or created, AgentD logs it and uses a key
+for that run only; a retry after a restart is then refused as already answered
+instead of returning `200`.
+
+`secret` comes from Codex (`isSecret`); Claude questions have no secret flag.
+AgentD's own events leave secret answers out, but the provider's records, which
+AgentD stores verbatim, are not filtered: Claude Code's tool result for
+`AskUserQuestion` repeats each answer as text, Codex 0.177 can report tool
+output in a `functionCallOutput` item (not checked for `requestUserInput`), and
+either model may repeat an answer in its reply. Do not use a question to
+collect a value that must never be stored. `GET
 /api/v1/capabilities` reports `questions` (`request_field`, `default_timeout`,
 `inherits_from`, bounds, `events`, `expired_code`, `answer_route`,
 `providers`) and `approvals.questions: true`. `agentctl wait --until approval`
