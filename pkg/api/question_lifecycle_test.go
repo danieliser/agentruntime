@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -193,6 +195,23 @@ func TestQuestionAnsweredThroughQuestionsRoute(t *testing.T) {
 	}
 	if resolved := decodePayload(t, events["approval.resolved"]); resolved.Decision != "accept" || resolved.Kind != "question" {
 		t.Fatalf("approval.resolved %s", events["approval.resolved"].Payload)
+	}
+	// The control record identifies the answers by a keyed digest only:
+	// nothing stored can be checked offline against a guessed answer.
+	encoded, _ := json.Marshal(map[string][]string{"1": {"Postgres"}})
+	plain := sha256.Sum256(encoded)
+	keyed := 0
+	for _, event := range replayEvents(t, base, id) {
+		text := string(event.Payload)
+		if strings.Contains(text, hex.EncodeToString(plain[:])) || strings.Contains(text, "answers_sha256") {
+			t.Fatalf("%s stores an unkeyed answer digest: %s", event.Type, text)
+		}
+		if strings.HasPrefix(event.Type, "control.question") && strings.Contains(text, `"answers_hmac":"hmac-sha256:`) {
+			keyed++
+		}
+	}
+	if keyed == 0 {
+		t.Fatal("no control record carries the keyed answer digest")
 	}
 }
 

@@ -39,7 +39,8 @@ type Server struct {
 	authEnabled            bool
 	authTokenHash          [sha256.Size]byte
 	dataDir                string
-	logDir                 string // directory for persistent session NDJSON logs
+	answerKey              answerKeys // identifies question answers in control records
+	logDir                 string     // directory for persistent session NDJSON logs
 	durableStore           durable.Store
 	eventBroker            *eventstream.Broker
 	activityTracker        eventstream.ActivityTracker

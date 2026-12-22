@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -89,15 +87,14 @@ func (s *Server) handleV1QuestionAnswer(c *gin.Context) {
 	command := struct {
 		RequestID json.RawMessage `json:"request_id"`
 		Decision  string          `json:"decision"`
-		// AnswersSHA256 identifies the answers without storing them in the
-		// control record; secret answers never reach AgentD's events.
-		AnswersSHA256 string `json:"answers_sha256,omitempty"`
+		// AnswersHMAC identifies the answers for idempotency without storing
+		// them, or anything a guess can be checked against, in the control
+		// record: the key lives in the data directory, not the store.
+		AnswersHMAC string `json:"answers_hmac,omitempty"`
 	}{RequestID: req.RequestID, Decision: decision}
 	if answering {
 		decision = "answer"
-		encoded, _ := json.Marshal(req.Answers) // map keys marshal sorted
-		digest := sha256.Sum256(encoded)
-		command.Decision, command.AnswersSHA256 = decision, "sha256:"+hex.EncodeToString(digest[:])
+		command.Decision, command.AnswersHMAC = decision, s.answersDigest(req.Answers)
 	}
 	outcome := requestOutcome{Decision: decision, Actor: req.Actor}
 	s.decideRequest(c, requestDecision{
