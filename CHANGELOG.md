@@ -4,6 +4,17 @@ All notable changes to agentruntime are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.8] - 2026-12-21
+
+- Provider questions are first-class. Claude's `AskUserQuestion` tool and Codex `item/tool/requestUserInput` are listed by `GET /api/v1/sessions/:id/questions` and answered with `POST` to the same route (`answers` keyed by question id, or `decision` `decline`/`cancel`). A Codex question used to get no answer and wait until the session timeout; a Claude question could only be allowed without answers or denied.
+- Questions also appear in `GET /approvals` with `kind: "question"` and keep their `approval.*` events. The stream adds `question.requested` (bounded questions and options), `question.answered` (decision, actor, bounded answers; never the answer to a secret question), `question.expired` and `question.cancelled`, replayed by `GET /events` and streamed on the WebSocket.
+- Question timeout: `question_timeout` per session (1s to 24h, no longer than `timeout`), daemon default `--question-timeout` / `AGENTD_QUESTION_TIMEOUT`. Unset, a question uses the session's approval timeout, as before. A late answer is refused with `409 question_expired`. Capabilities report `questions` and `approvals.questions`.
+- Every `approval.requested` now ends in exactly one outcome. After a restart, open requests of a generation that is not reattached are cancelled with reason `agentd_restarted` (or resolved, when the decision was delivered before the restart). A reattached Docker generation keeps each request's recorded clock and no longer declines again a replayed request that was already answered.
+- A decision that races the expiry returns `409 approval_expired`, also while the decline is being written, instead of `503` "delivery unknown" or "request is not pending". A decision whose delivery is unknown now records `approval.resolved` with `delivery_unknown: true`.
+- `GET /approvals` no longer declines expired requests itself, so `approval.expired` can no longer land after the session's terminal event. AgentD's events for a request always follow the provider record that opened it.
+- `agentctl since` and `wait` show `question.*` events; the wait notice says "waiting for an answer" when only questions are pending.
+- Changed for existing clients: listed approvals carry `kind`; a Codex question now appears in `GET /approvals` (`can_accept: false`, so it can be declined there but answered only through the questions route) and gets `approval.*` events; a decision that loses the race with expiry returns `409 approval_expired` where it used to return `503 indeterminate` or `409 invalid_state`; a new request is listed once its provider record is stored, not before.
+
 ## [2.6.7] - 2026-12-21
 
 - Approval timeout is configurable. The daemon default stays 5 minutes and can be set with `--approval-timeout` or `AGENTD_APPROVAL_TIMEOUT`; a session can set `approval_timeout` (1s to 24h, no longer than its `timeout`). Listed approvals carry `requested_at`, `expires_at` and `timeout`. Capabilities report `approvals`.
